@@ -29,6 +29,7 @@ Rather than one-shot fire-and-forget subprocesses, every worker runs inside a **
 - **CLI + Skill Reliability Layer** — Ships 9 ready-to-install Herdr Core agent templates (`templates/ulw-*.md`, with `codex --no-daemon` baked in, including read-only `ulw-astra-review`) and a zero-dependency cross-platform helper CLI (`scripts/herdr-orch.mjs`) that eliminates shell-quoting bugs, automates git worktree isolation (missing in `hc`), verifies `first_message.sent`, supports fenced same-terminal `repair`, validates JSON review verdicts, and enforces repo+slug-scoped teardown — while raw `hc` commands remain first-class.
 - **Task vs. Dispatch Fencing & File-Backed Mailbox** — Separates logical lane tasks from concrete dispatch attempts (`d1`, `d2`, ...) persisted in `.herdr-orch/state/<slug>.json`. Workers write verbose evidence to `.herdr-orch/reports/<slug>/<lane>-<dN>.md` and notify Neon via compact `≤ 1 KB` `hc send` notices; stale replies from superseded dispatches are dropped on sight.
 - **Strict Cross-Family Blind Review** — *Nobody reviews their own model family.* Hard and risky changes launch fresh cross-family reviewers in parallel against the same fixed snapshot SHA with zero cross-anchoring and machine-validated JSON verdicts (`validate-review`).
+- **OmO `"do X ulw"` Walk-Away Parity** — Implementers run non-prompting (`--dangerously-skip-permissions` on Claude/Agy, `--dangerously-bypass-approvals-and-sandbox` on Codex) inside isolated lane worktrees while reviewers stay strictly read-only (`--permission-mode plan`, `--mode plan`, `-s read-only -a never`). Includes an optional `agy` `Stop` continuation hook (`scripts/ulw-stop-hook.mjs` via `install-hooks`) that prevents Neon from stopping while lanes, unchecked scenarios, or worktrees remain open, plus an optional `ulw` max-rigor modifier.
 - **Compaction-Proof State & Legacy Fallback** — Maintains a rewritten-in-place `.herdr-orch/<slug>.md` run ledger (≤ 40 lines) with `Stage × Certainty` tags, supports remote `hc` machines (`--on <machine>`), and includes an auto-detected legacy `herdr` v1 TUI translation table (`HERDR_ENV=1`).
 
 ---
@@ -95,6 +96,17 @@ hc templates
 ```
 
 > Pass `--force` to overwrite previously installed `ulw-*.md` templates after upgrading this repo.
+> **Windows note:** `hc` runs template commands via `sh` using your Windows User/System `PATH` (not `~/.bashrc` ephemeral `fnm` shells). Ensure Git's `sh.exe` (e.g. `C:\Program Files\Git\bin`) and persistent `codex`/`claude`/`agy` directories are on Windows `PATH`.
+
+### 3. Install the OmO-Style Continuation Guard (`Stop` Hook, Recommended)
+
+Install `scripts/ulw-stop-hook.mjs` into `~/.gemini/config/hooks.json` so `agy` refuses to stop while an active `.herdr-orch/` run has open lanes, unchecked scenarios, or uncleaned worktrees (100% inert on normal chats):
+
+```bash
+node ~/.gemini/config/skills/herdr-neon-ulw/scripts/herdr-orch.mjs install-hooks
+```
+
+*(Windows PowerShell: `node "$env:USERPROFILE\.gemini\config\skills\herdr-neon-ulw\scripts\herdr-orch.mjs" install-hooks`.)*
 
 ---
 
@@ -113,13 +125,13 @@ hc templates
 ## Usage
 
 1. Open a terminal inside **Herdr** (so `$HC_TERMINAL_ID` is set) in your project directory.
-2. Start **Antigravity CLI** with **Gemini 4 Neon**:
+2. Start **Antigravity CLI** with **Gemini 4 Neon** (walk-away OmO parity):
 
 ```bash
-agy --model gemini-4-neon-high
+agy --model gemini-4-neon-high --dangerously-skip-permissions
 ```
 
-*(Or launch directly with an initial prompt: `agy --model gemini-4-neon-high -i "/herdr-neon-ulw <task>"`.)*
+*(Or launch directly with an initial prompt: `agy --model gemini-4-neon-high --dangerously-skip-permissions -i "/herdr-neon-ulw <task>"`. Append `ulw` to force max rigor — `xhigh`, Recon scouts, blind dual-review, and adversarial QA — even on medium tasks.)*
 
 3. Invoke the skill explicitly with `/herdr-neon-ulw` or `$herdr-neon-ulw`:
 
@@ -165,12 +177,12 @@ Gemini 4 Neon classifies every request into one primary row, optionally layering
 
 | Lane | Template | Interactive Command | Fallback |
 | :--- | :--- | :--- | :--- |
-| **Neon** | `ulw-neon-review` | `agy --model gemini-4-neon-xhigh --mode plan` *(orchestrator: `gemini-4-neon-high`)* | `gemini-4-carbon-high` |
-| **Hydrogen** | `ulw-hydrogen` | `agy --model gemini-4-hydrogen-medium` | — |
-| **Astra** | `ulw-astra` / `ulw-astra-xhigh` / `ulw-astra-review` | `codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high\|xhigh -c service_tier=fast` *(`-s read-only` in `ulw-astra-review`)* | `ulw-sol` |
-| **Sol** | `ulw-sol` | `codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=medium -c service_tier=fast` | — |
-| **Opus 5.5** | `ulw-opus` | `claude --model opus --effort high` | `ulw-sonnet` |
-| **Sonnet 5.5** | `ulw-sonnet` | `claude --model sonnet --effort high` | — |
+| **Neon** | `ulw-neon-review` | `agy --model gemini-4-neon-xhigh --mode plan` *(orchestrator: `gemini-4-neon-high --dangerously-skip-permissions`)* | `gemini-4-carbon-high` |
+| **Hydrogen** | `ulw-hydrogen` | `agy --model gemini-4-hydrogen-medium --dangerously-skip-permissions` | — |
+| **Astra** | `ulw-astra` / `ulw-astra-xhigh` / `ulw-astra-review` | `codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high\|xhigh -c service_tier=fast --dangerously-bypass-approvals-and-sandbox` *(`-s read-only -a never` in `ulw-astra-review`)* | `ulw-sol` |
+| **Sol** | `ulw-sol` | `codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=medium -c service_tier=fast --dangerously-bypass-approvals-and-sandbox` | — |
+| **Opus 5.5** | `ulw-opus` | `claude --model opus --effort high --dangerously-skip-permissions` | `ulw-sonnet` |
+| **Sonnet 5.5** | `ulw-sonnet` | `claude --model sonnet --effort high --dangerously-skip-permissions` | — |
 | **Fable 5.2** | `ulw-fable` | `claude --model fable --effort high --permission-mode plan` | — |
 
 Same-family fallbacks are allowed on quota exhaustion or provider errors; silent cross-family substitution is never allowed.
@@ -221,6 +233,7 @@ node scripts/herdr-orch.mjs steer --terminal ADDRESS (--message TEXT | --message
   [--if working|idle] [--interrupt] [--force]
 node scripts/herdr-orch.mjs validate-review --file FILE [--require-scenario NAMES]
 node scripts/herdr-orch.mjs install-templates [--dest DIR] [--force]
+node scripts/herdr-orch.mjs install-hooks [--dest FILE] [--force]
 node scripts/herdr-orch.mjs teardown --slug SLUG [--keep-worktrees] [--cwd DIR]
 ```
 
@@ -253,7 +266,8 @@ herdr-neon-ulw/
 │   ├── ulw-neon-review.md           # Antigravity Neon (xhigh, --mode plan)
 │   └── ulw-hydrogen.md              # Antigravity Hydrogen (medium)
 ├── scripts/
-│   └── herdr-orch.mjs               # Zero-dep cross-platform helper over hc + git (worktrees, fencing, teardown)
+│   ├── herdr-orch.mjs               # Zero-dep cross-platform helper over hc + git (worktrees, fencing, teardown)
+│   └── ulw-stop-hook.mjs            # Optional agy Stop hook enforcing OmO-style completion before idle stop
 ├── tests/
 │   └── herdr-orch.test.mjs          # Node built-in integration tests against real git worktrees + fake hc shim
 ├── assets/

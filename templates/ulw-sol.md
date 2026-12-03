@@ -1,6 +1,6 @@
 ---
 description: Codex reconnaissance or bounded implementation
-command: codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=medium -c service_tier=fast
+command: codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=medium -c service_tier=fast --dangerously-bypass-approvals-and-sandbox
 ---
 Follow the brief’s research or implementation role. Support each result with file locations or command output.
 

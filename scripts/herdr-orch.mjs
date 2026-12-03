@@ -17,6 +17,7 @@ const usage = [
   'steer --terminal ADDRESS (--message TEXT | --message-file FILE) [--if working|idle] [--interrupt] [--force]',
   'validate-review --file FILE [--require-scenario NAMES]',
   'install-templates [--dest DIR] [--force]',
+  'install-hooks [--dest FILE] [--force]',
   'teardown --slug SLUG [--keep-worktrees] [--cwd DIR]',
 ]
 const switches = new Set(['no-notify', 'interrupt', 'force', 'keep-worktrees'])
@@ -114,7 +115,7 @@ function available(bin) {
 
 function preflight(o) {
   const cwd = path.resolve(o.cwd ?? '.')
-  const cli = Object.fromEntries(Object.entries({ hc: hcBin, herdr: herdrBin, agy: 'agy', claude: 'claude', codex: 'codex', git: 'git' })
+  const cli = Object.fromEntries(Object.entries({ hc: hcBin, herdr: herdrBin, agy: 'agy', claude: 'claude', codex: 'codex', git: 'git', sh: 'sh' })
     .map(([name, bin]) => [name, available(bin)]))
   const server = cli.hc ? optional(() => hc(['server', 'status', '--json'])) : null
   const hcReachable = Boolean(server && server.running !== false)
@@ -702,6 +703,33 @@ function installTemplates(o) {
   return { dest, installed, skipped }
 }
 
+function installHooks(o) {
+  const hookScript = fs.realpathSync(new URL('./ulw-stop-hook.mjs', import.meta.url))
+  const dest = path.resolve(o.dest ?? path.join(os.homedir(), '.gemini', 'config', 'hooks.json'))
+  const key = 'herdr-neon-ulw-continuation'
+  const command = 'node "' + hookScript.replaceAll('\\', '/') + '"'
+  fs.mkdirSync(path.dirname(dest), { recursive: true })
+  let existing = {}
+  if (fs.existsSync(dest)) {
+    const parsed = parseJson(fs.readFileSync(dest, 'utf8'), 'INVALID_JSON', dest)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      fail('INVALID_HOOKS', 'Existing hooks file must be a JSON object: ' + dest)
+    }
+    existing = parsed
+  }
+  if (Object.hasOwn(existing, key) && !o.force) {
+    return { dest, hookName: key, installed: false, skipped: true, command }
+  }
+  existing[key] = {
+    enabled: true,
+    Stop: [{ type: 'command', command, timeout: 10 }],
+  }
+  const tmp = dest + '.' + process.pid + '.tmp'
+  fs.writeFileSync(tmp, JSON.stringify(existing, null, 2) + '\n', { flag: 'wx' })
+  try { fs.renameSync(tmp, dest) } finally { fs.rmSync(tmp, { force: true }) }
+  return { dest, hookName: key, installed: true, skipped: false, command }
+}
+
 function teardown(ctx, o, state) {
   const { slug } = o
   // Validate deletion targets before ending any workers. Evidence survives partial failures.
@@ -765,6 +793,7 @@ async function main(args) {
   const { command, options: o } = parse(args)
   if (command === 'preflight') return preflight(o)
   if (command === 'install-templates') return installTemplates(o)
+  if (command === 'install-hooks') return installHooks(o)
   if (command === 'validate-review') return validateReview(o)
   if (command === 'inspect') return inspect(o)
   if (command === 'steer') return steer(o)

@@ -1,6 +1,6 @@
 ---
 description: Codex Astra read-only defect review
-command: codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=xhigh -c service_tier=fast -s read-only
+command: codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=xhigh -c service_tier=fast -s read-only -a never
 ---
 Review the assigned diff without editing project files. Record reproducible findings and the requested verdict. If read-only mode prevents writing artifacts, print the report and verdict between ULW-REPORT-BEGIN/END and ULW-VERDICT-BEGIN/END markers.
 

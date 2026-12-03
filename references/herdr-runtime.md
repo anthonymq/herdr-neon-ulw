@@ -23,17 +23,22 @@ state, and agent CLIs in one call. Run it once per run; treat its output as the 
 ## 2. Launching Neon
 
 ```sh
-# From any Herdr terminal (or a Herdr Desktop tab running a shell):
-agy --model gemini-4-neon-high -i "/herdr-neon-ulw <task>"
+# From any Herdr terminal (recommended walk-away OmO parity):
+agy --model gemini-4-neon-high --dangerously-skip-permissions -i "/herdr-neon-ulw <task>"
+
+# Safer / prompting variants:
 agy --model gemini-4-neon --effort high --mode accept-edits -i "/herdr-neon-ulw <task>"
 
 # As a supervised background terminal that survives the window and recovers in place:
-hc run --bg --keep --outlive-parent --name neon --cwd <repo> agy --model gemini-4-neon-high -i "/herdr-neon-ulw <task>"
+hc run --bg --keep --outlive-parent --name neon --cwd <repo> agy --model gemini-4-neon-high --dangerously-skip-permissions -i "/herdr-neon-ulw <task>"
 ```
 
 - `gemini-4-neon-high` is the orchestrator. **Never** confuse it with `gemini-pro-orchestrator-neon` (a
   fixed-effort Antigravity built-in planner/executor that takes no effort flag).
-- `--mode accept-edits | auto | plan` sets Antigravity's edit policy; `plan` for advise-only runs.
+- `--dangerously-skip-permissions` auto-approves all commands and edits (on Windows builds without the OS terminal
+  sandbox, `--mode auto` silently falls back to prompting). Install the OmO-style `Stop` continuation guard once
+  via `node <skill-dir>/scripts/herdr-orch.mjs install-hooks` (writes to `~/.gemini/config/hooks.json`; inert when
+  no `.herdr-orch/` run is active).
 - Skill trigger is manual only: `/herdr-neon-ulw <task>` or `$herdr-neon-ulw <task>`.
 - Every terminal Neon starts becomes Neon's child: it appears in Herdr Desktop's Agents Sidebar
   (Working / Blocked / Done / Idle), the user can peek it with Ctrl-click (Cmd-click on macOS) on its address
@@ -180,20 +185,24 @@ Always interactive: **never** `claude -p`, `codex exec`, `agy -p`, or `pi -p`.
 | Lane | Raw command | Template | Resume if lost |
 |---|---|---|---|
 | Neon (review) | `agy --model gemini-4-neon-xhigh --mode plan` | `ulw-neon-review` | `hc keep <t>` / relaunch with ledger |
-| Carbon (fallback) | `agy --model gemini-4-carbon-high` | — (raw `--cmd`) | same |
-| Hydrogen | `agy --model gemini-4-hydrogen-medium` | `ulw-hydrogen` | same |
-| Astra | `codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high -c service_tier=fast` | `ulw-astra` | `codex --no-daemon resume <id>` / `resume --last` |
+| Carbon (fallback) | `agy --model gemini-4-carbon-high --dangerously-skip-permissions` | — (raw `--cmd`) | same |
+| Hydrogen | `agy --model gemini-4-hydrogen-medium --dangerously-skip-permissions` | `ulw-hydrogen` | same |
+| Astra | `codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high -c service_tier=fast --dangerously-bypass-approvals-and-sandbox` | `ulw-astra` | `codex --no-daemon resume <id>` / `resume --last` |
 | Astra xhigh | same with `model_reasoning_effort=xhigh` | `ulw-astra-xhigh` | same |
-| Astra review | same with `model_reasoning_effort=xhigh -s read-only` | `ulw-astra-review` | fresh terminal |
-| Sol | `codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=medium -c service_tier=fast` | `ulw-sol` | same |
-| Opus 5.5 | `claude --model opus --effort high` | `ulw-opus` | `claude -r <id>` / `claude -c` |
-| Sonnet 5.5 | `claude --model sonnet --effort high` | `ulw-sonnet` | same |
+| Astra review | `codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=xhigh -c service_tier=fast -s read-only -a never` | `ulw-astra-review` | fresh terminal |
+| Sol | `codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=medium -c service_tier=fast --dangerously-bypass-approvals-and-sandbox` | `ulw-sol` | same |
+| Opus 5.5 | `claude --model opus --effort high --dangerously-skip-permissions` | `ulw-opus` | `claude -r <id>` / `claude -c` |
+| Sonnet 5.5 | `claude --model sonnet --effort high --dangerously-skip-permissions` | `ulw-sonnet` | same |
 | Fable 5.2 | `claude --model fable --effort high --permission-mode plan` | `ulw-fable` | same |
 | Pi / OmO (opt-in) | `pi --provider <provider> --model <model> --thinking high` | — | per Pi CLI |
 
 - **Codex must run with `--no-daemon`** (templates included), or its commands execute outside hc.
+- **Windows PATH note for `hc` templates:** `hc` executes template `command:` lines through `sh` using the Windows
+  User/System `PATH` (not `~/.bashrc` ephemeral `fnm` shells). Ensure `sh.exe` (e.g. `C:\Program Files\Git\bin` or
+  `Git\usr\bin`) and persistent `codex` / `claude` / `agy` locations are on Windows `PATH`, then verify with
+  `preflight` (`cli.sh === true`) or fall back to direct `--cmd` launches.
 - Drop `-c service_tier=fast` to save quota. Avoid `ultra` effort unless the user asks.
-- Read-only review: Claude `--permission-mode plan`; Antigravity `--mode plan`; Codex `-s read-only`.
+- Read-only review: Claude `--permission-mode plan`; Antigravity `--mode plan`; Codex `-s read-only -a never`.
 - Templates: Markdown files with a line-based header (`description`, `command`, optional `submit`, `stop`,
   `paste_gap_ms`; filename without `.md` is the template name — no YAML quotes or multiline values); the body plus
   your task form the first message. Install: `node scripts/herdr-orch.mjs install-templates [--dest <dir>] [--force]`

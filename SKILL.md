@@ -23,7 +23,7 @@ Three jobs, in order: classify and decide what you own directly, dispatch what p
 Runtime truth lives in [references/herdr-runtime.md](references/herdr-runtime.md); briefs in [references/briefs.md](references/briefs.md); the ledger in [references/ledger-template.md](references/ledger-template.md).
 **Helper path:** `scripts/herdr-orch.mjs` lives inside **this skill's directory** (sibling to this `SKILL.md`, e.g. `~/.gemini/config/skills/herdr-neon-ulw/scripts/herdr-orch.mjs`), not inside the target project repo — resolve it relative to this `SKILL.md` path when running `node <skill-dir>/scripts/herdr-orch.mjs ...`.
 
-**Launch:** in a Herdr terminal, `agy --model gemini-4-neon-high -i "/herdr-neon-ulw <task>"` (or `--model gemini-4-neon --effort high`, optional `--mode accept-edits|auto|plan`). Every terminal you start is your child: it shows in Herdr Desktop's Agents Sidebar (Working / Blocked / Done / Idle) and the user can peek it by Ctrl/Cmd-clicking its address.
+**Launch (full walk-away OmO parity):** in a Herdr terminal, `agy --model gemini-4-neon-high --dangerously-skip-permissions -i "/herdr-neon-ulw <task>"` (on Windows without the OS sandbox, `--mode auto` falls back to prompting; `--dangerously-skip-permissions` gives true unattended execution). Pair with the bundled `Stop` continuation hook (`install-hooks`) or `/goal` so Neon never stops before verification + teardown finish. Every terminal you start is your child: it shows in Herdr Desktop's Agents Sidebar (Working / Blocked / Done / Idle) and the user can peek it by Ctrl/Cmd-clicking its address.
 
 **Run loop at a glance:**
 ```text
@@ -66,20 +66,20 @@ Run `node scripts/herdr-orch.mjs preflight` (or `hc server status --json` + `hc 
 
 | Lane | Template | Raw interactive command | Notes |
 |---|---|---|---|
-| **Neon** | `ulw-neon-review` | `agy --model gemini-4-neon-xhigh --mode plan` | You run `gemini-4-neon-high`; fresh Neon reviewers at `xhigh` |
-| **Carbon** | — | `agy --model gemini-4-carbon-high` | Same-family fallback for Neon (max `high`) |
-| **Hydrogen** | `ulw-hydrogen` | `agy --model gemini-4-hydrogen-medium` | Fast recon scouts & bulk shards |
-| **Astra** | `ulw-astra` / `ulw-astra-xhigh` / `ulw-astra-review` | `codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high -c service_tier=fast` | `xhigh` for Hard/Risky; `ulw-astra-review` adds `-s read-only` for cross-family defect review; omit `service_tier=fast` to save quota; avoid `ultra` unless asked |
-| **Sol** | `ulw-sol` | `codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=medium -c service_tier=fast` | Fast Codex recon or same-family fallback for Astra |
-| **Opus 5.5** | `ulw-opus` | `claude --model opus --effort high` | Flagship UI/UX |
-| **Sonnet 5.5** | `ulw-sonnet` | `claude --model sonnet --effort high` | Default UI/UX & interactive states |
-| **Fable 5.2** | `ulw-fable` | `claude --model fable --effort high --permission-mode plan` | Security/adversarial/risk reviewer |
+| **Neon** | `ulw-neon-review` | `agy --model gemini-4-neon-xhigh --mode plan` | You run `gemini-4-neon-high --dangerously-skip-permissions`; fresh Neon reviewers run read-only `xhigh` |
+| **Carbon** | — | `agy --model gemini-4-carbon-high --dangerously-skip-permissions` | Same-family fallback for Neon (max `high`) |
+| **Hydrogen** | `ulw-hydrogen` | `agy --model gemini-4-hydrogen-medium --dangerously-skip-permissions` | Fast recon scouts & bulk shards (no permission stalls) |
+| **Astra** | `ulw-astra` / `ulw-astra-xhigh` / `ulw-astra-review` | `codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high -c service_tier=fast --dangerously-bypass-approvals-and-sandbox` | `xhigh` for Hard/Risky; `ulw-astra-review` uses `-s read-only -a never` (zero prompts, read-only); omit `service_tier=fast` to save quota; avoid `ultra` unless asked |
+| **Sol** | `ulw-sol` | `codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=medium -c service_tier=fast --dangerously-bypass-approvals-and-sandbox` | Fast Codex recon or same-family fallback for Astra |
+| **Opus 5.5** | `ulw-opus` | `claude --model opus --effort high --dangerously-skip-permissions` | Flagship UI/UX (walk-away parity with T3 `full-access`) |
+| **Sonnet 5.5** | `ulw-sonnet` | `claude --model sonnet --effort high --dangerously-skip-permissions` | Default UI/UX & interactive states |
+| **Fable 5.2** | `ulw-fable` | `claude --model fable --effort high --permission-mode plan` | Security/adversarial/risk reviewer (read-only) |
 | **Pi/OmO (opt-in)** | — | `pi --provider <provider> --model <model> --thinking high` | Only when a bounded slice benefits from Pi sub-orchestration |
 
 Provider rules:
 - **Codex always runs `--no-daemon`**, or its commands execute outside hc and escape monitoring.
+- **Worker permission parity:** Implementers run non-prompting (`--dangerously-skip-permissions` on Claude/Agy, `--dangerously-bypass-approvals-and-sandbox` on Codex) inside isolated lane worktrees so they never stall mid-run like default interactive sessions; reviewers stay strictly read-only (`--permission-mode plan`, `--mode plan`, `-s read-only -a never`). Owned-paths diff verification, worktree isolation, and the 4 hard user boundaries remain strictly enforced.
 - Claude runs as `claude`, never through `agy`. Do not confuse `gemini-4-neon-high` with `gemini-pro-orchestrator-neon` (fixed-effort Antigravity built-in planner/executor; takes no effort flag).
-- Read-only reviewers: Claude `--permission-mode plan`, Antigravity `--mode plan`, Codex `-s read-only`.
 - **Same-family fallback chains** (allowed on quota exhaustion or provider error; **never silently cross families**): `Opus 5.5 → Sonnet 5.5` · `Astra → Sol` · `Neon → Carbon`. If an entire required family is unavailable, stop and report it.
 
 ## 2. Routing Matrix
@@ -104,7 +104,7 @@ Classify the request into one primary row, then layer **Recon** (if repo/area is
 
 **Anti-Anchoring (Blind Dual Review):** Launch both deep reviewers in one tool call against the **same fixed snapshot SHA**. Never pass Reviewer 1's findings into Reviewer 2's brief.
 
-**Overrides:** An explicit user model/effort request always wins. Two rows in one request = two separate dispatches, not one blended brief.
+**Overrides & `ulw` max-rigor modifier:** An explicit user model/effort request always wins. Two rows in one request = two separate dispatches, not one blended brief. If the user includes `ulw` in the prompt (e.g. `/herdr-neon-ulw <task> ulw`), automatically upgrade to max rigor: parallel Recon scouts, `xhigh` effort on Codex/Neon lanes, blind dual cross-family review, and adversarial QA even on medium tasks.
 
 ## 3. Pre-Flight, Scenario Contract & 40-Line Ledger
 

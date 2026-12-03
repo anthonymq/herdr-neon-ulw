@@ -156,7 +156,7 @@ test('preflight reports runtime, reachable templates, executable availability an
   assert.equal(r.hcReachable, true)
   assert.deepEqual(r.git, { branch: 'main', headSha: f.git(f.repo, 'rev-parse', 'HEAD'), clean: true })
   assert.deepEqual(r.templates, [{ name: 'ulw-astra' }])
-  for (const key of ['hc','herdr','agy','claude','codex','git']) assert.equal(typeof r.cli[key], 'boolean')
+  for (const key of ['hc','herdr','agy','claude','codex','git','sh']) assert.equal(typeof r.cli[key], 'boolean')
   fs.writeFileSync(path.join(f.repo, 'dirty'), '')
   assert.equal(f.ok('preflight').git.clean, false)
   const absent = {
@@ -168,8 +168,8 @@ test('preflight reports runtime, reachable templates, executable availability an
   const outside = f.invoke(['preflight'], { HC_TERMINAL_ID: '', HC_TERMINAL_SOCKET: '', HC_SESSION: '', HERDR_ENV: '', HERDR_PANE_ID: '', HERDR_WORKSPACE_ID: '' })
   assert.equal(outside.runtime, 'hc-outside')
   assert.equal(outside.insideHerdr, false)
-  assert.equal(f.ok('-h').usage.length, 12)
-  assert.equal(f.ok('worktree', 'diff', '--help').usage.length, 12)
+  assert.equal(f.ok('-h').usage.length, 13)
+  assert.equal(f.ok('worktree', 'diff', '--help').usage.length, 13)
   f.error('USAGE', 'unexpected')
 })
 
@@ -302,13 +302,15 @@ test('install-templates validates and installs the nine agent commands with defa
   const f = fixture(t)
   const { installed, dest } = f.ok('install-templates')
   const expected = {
-    astra: 'codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high -c service_tier=fast',
-    'astra-xhigh': 'codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=xhigh -c service_tier=fast',
-    'astra-review': 'codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=xhigh -c service_tier=fast -s read-only',
-    sol: 'codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=medium -c service_tier=fast',
-    sonnet: 'claude --model sonnet --effort high', opus: 'claude --model opus --effort high',
+    astra: 'codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high -c service_tier=fast --dangerously-bypass-approvals-and-sandbox',
+    'astra-xhigh': 'codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=xhigh -c service_tier=fast --dangerously-bypass-approvals-and-sandbox',
+    'astra-review': 'codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=xhigh -c service_tier=fast -s read-only -a never',
+    sol: 'codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=medium -c service_tier=fast --dangerously-bypass-approvals-and-sandbox',
+    sonnet: 'claude --model sonnet --effort high --dangerously-skip-permissions',
+    opus: 'claude --model opus --effort high --dangerously-skip-permissions',
     fable: 'claude --model fable --effort high --permission-mode plan',
-    'neon-review': 'agy --model gemini-4-neon-xhigh --mode plan', hydrogen: 'agy --model gemini-4-hydrogen-medium',
+    'neon-review': 'agy --model gemini-4-neon-xhigh --mode plan',
+    hydrogen: 'agy --model gemini-4-hydrogen-medium --dangerously-skip-permissions',
   }
   assert.deepEqual(installed, Object.keys(expected).map(k => 'ulw-' + k + '.md').sort())
   for (const [key, cmd] of Object.entries(expected)) {
@@ -471,4 +473,40 @@ test('stale dead-PID lock is reclaimed automatically', t => {
   fs.writeFileSync(path.join(lockDir, 'owner.json'), JSON.stringify({ pid: 999999, createdAt: Date.now() - 10000 }))
   const w = f.ok('worktree', 'create', ...lane)
   assert.equal(w.branch, 'herdr-orch/widgets/core')
+})
+
+test('install-hooks merges cleanly and ulw-stop-hook enforces OmO continuation only during active runs', t => {
+  const f = fixture(t)
+  const hooksFile = path.join(f.tmp, 'hooks.json')
+  fs.writeFileSync(hooksFile, JSON.stringify({ customUserHook: { enabled: true, Stop: [] } }))
+  const first = f.ok('install-hooks', '--dest', hooksFile)
+  assert.equal(first.installed, true)
+  const saved = JSON.parse(fs.readFileSync(hooksFile, 'utf8'))
+  assert.ok(saved.customUserHook)
+  assert.equal(saved['herdr-neon-ulw-continuation'].enabled, true)
+  assert.equal(f.ok('install-hooks', '--dest', hooksFile).skipped, true)
+  assert.equal(f.ok('install-hooks', '--dest', hooksFile, '--force').installed, true)
+
+  const hookCli = fs.realpathSync(new URL('../scripts/ulw-stop-hook.mjs', import.meta.url))
+  const runHook = payload => {
+    const r = spawnSync(process.execPath, [hookCli], { input: JSON.stringify(payload), encoding: 'utf8', windowsHide: true })
+    assert.equal(r.status, 0, r.stderr)
+    return JSON.parse(r.stdout)
+  }
+  // 1. Completely inert when no .herdr-orch run exists
+  assert.deepEqual(runHook({ executionNum: 0, terminationReason: 'NO_TOOL_CALL', error: '', fullyIdle: true, cwd: f.repo }), {})
+  // 2. Forces continue when active state/worktree/ledger exists
+  f.ok('worktree', 'create', ...lane)
+  fs.writeFileSync(path.join(f.repo, '.herdr-orch', 'widgets.md'), '# Run Ledger\n- [ ] S1: live test\n')
+  const cont = runHook({ executionNum: 0, terminationReason: 'NO_TOOL_CALL', error: '', fullyIdle: true, cwd: f.repo })
+  assert.equal(cont.decision, 'continue')
+  assert.ok(cont.reason.includes('widgets'))
+  assert.ok(cont.reason.includes('1 unchecked scenario'))
+  // 3. Stops cleanly on error, non-idle, non-NO_TOOL_CALL, or max continuations
+  assert.deepEqual(runHook({ executionNum: 0, terminationReason: 'NO_TOOL_CALL', error: 'boom', fullyIdle: true, cwd: f.repo }), {})
+  assert.deepEqual(runHook({ executionNum: 0, terminationReason: 'NO_TOOL_CALL', error: '', fullyIdle: false, cwd: f.repo }), {})
+  assert.deepEqual(runHook({ executionNum: 5, terminationReason: 'NO_TOOL_CALL', error: '', fullyIdle: true, cwd: f.repo }), {})
+  // 4. Inert again right after teardown
+  f.ok('teardown', ...slug)
+  assert.deepEqual(runHook({ executionNum: 0, terminationReason: 'NO_TOOL_CALL', error: '', fullyIdle: true, cwd: f.repo }), {})
 })
