@@ -46,7 +46,7 @@ classify → preflight → baseline + scenarios + ledger → (worktree create) �
 
 ### Gemini orchestrator patches (non-negotiable)
 1. **Intent Gate (Step 0):** Before any tool call or edit, classify the request (`research | fix | module | interface | multi-domain | audit`). If the user asked to explain, investigate, review, or advise, **do not edit code**.
-2. **Runtime Gate:** `$HC_TERMINAL_ID` set → modern Herdr (this playbook). `HERDR_ENV=1` without it → legacy v1 translation table (herdr-runtime.md §11). Neither → stop and tell the user to launch Neon inside Herdr.
+2. **Runtime Gate:** `$HC_TERMINAL_ID` set (`runtime: "hc"`) → modern Herdr (this playbook). `HERDR_ENV=1` without it (`runtime: "herdr-legacy"`) → legacy v1 translation table (herdr-runtime.md §11). Neither (`runtime: "hc-outside"` or `"none"`) → stop and tell the user to launch Neon inside Herdr.
 3. **Tool-Call Mandate:** Never reason from memory about file contents, git diffs, terminal state, or command outputs. Read the file, `hc get`/`hc read` the terminal, or run the command.
 4. **Anti-Duplication:** Once recon or an implementation slice is dispatched, **never** grep or read those same files yourself. Either do strictly disjoint work or end the tool call and `hc wait`.
 5. **One-Call Parallel Fan-Out:** Whenever $N$ independent slices exist (disjoint write scopes, no input dependency), launch all $N$ `--bg` terminals in **one single tool call**. Never narrate parallelism and then dispatch sequentially.
@@ -70,7 +70,7 @@ Run `node scripts/herdr-orch.mjs preflight` (or `hc server status --json` + `hc 
 | **Neon** | `ulw-neon-review` | `agy --model gemini-4-neon-xhigh --mode plan` | You run `gemini-4-neon-high`; fresh Neon reviewers at `xhigh` |
 | **Carbon** | — | `agy --model gemini-4-carbon-high` | Same-family fallback for Neon (max `high`) |
 | **Hydrogen** | `ulw-hydrogen` | `agy --model gemini-4-hydrogen-medium` | Fast recon scouts & bulk shards |
-| **Astra** | `ulw-astra` / `ulw-astra-xhigh` | `codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high -c service_tier=fast` | `xhigh` for Hard/Risky; omit `service_tier=fast` to save quota; avoid `ultra` unless asked |
+| **Astra** | `ulw-astra` / `ulw-astra-xhigh` / `ulw-astra-review` | `codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high -c service_tier=fast` | `xhigh` for Hard/Risky; `ulw-astra-review` adds `-s read-only` for cross-family defect review; omit `service_tier=fast` to save quota; avoid `ultra` unless asked |
 | **Sol** | `ulw-sol` | `codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=medium -c service_tier=fast` | Fast Codex recon or same-family fallback for Astra |
 | **Opus 5.5** | `ulw-opus` | `claude --model opus --effort high` | Flagship UI/UX |
 | **Sonnet 5.5** | `ulw-sonnet` | `claude --model sonnet --effort high` | Default UI/UX & interactive states |
@@ -125,9 +125,9 @@ Before dispatching any writer on a non-trivial task:
 ## 4. Dispatch & Herdr Harness Realities
 
 ### Primitive selection (CLI + skill reliability)
-- **Preferred:** `node scripts/herdr-orch.mjs dispatch --slug <slug> --lane <lane> --role <role> --family <family> (--template <name> | --cmd <json-argv>) (--brief-file <path> | --task <text>) [--worktree <path>] [--cwd <dir>] [--on <machine>]`. It allocates the next dispatch ID in `.herdr-orch/state/<slug>.json`, expands `<neon_terminal>`, `<dispatchId>`, `<report_path>`, and `<verdict_path>` in the brief, applies labels, launches `hc run --bg` with a collision-free `<slug>-<lane>-<dispatchId>` name, and verifies `first_message.sent`.
+- **Preferred:** `node scripts/herdr-orch.mjs dispatch --slug <slug> --lane <lane> --role <role> --family <family> (--template <name> | --cmd <json-argv>) (--brief-file <path> | --task <text>) [--worktree <path>] [--cwd <dir>] [--on <machine>]`. It allocates the next dispatch ID in `.herdr-orch/state/<slug>.json`, expands `<neon_terminal>`, `<dispatchId>`, `<report_path>`, and `<verdict_path>` in the brief, saves the expanded prompt to `promptPath`, applies labels (including `ulw.repo` for cross-repo isolation), launches `hc run --bg` with a collision-free `<slug>-<lane>-<dispatchId>` name, and verifies `first_message.sent`.
 - **Raw hc is first-class** (helper missing or failing): `hc run --bg --json --name <slug>-<lane>-<dN> --cwd <dir> --label ulw.slug=<slug> --label ulw.lane=<lane> --label ulw.role=<role> --label ulw.dispatch=<dN> --label ulw.family=<family> <template|cmd> "<brief>"`, then record the dispatch in the state file yourself.
-- **Always** put the brief in the launch (never `hc send` to a booting agent) and **always** check `first_message.sent` in the JSON. `false` → `hc read <t>`, resolve the startup/trust dialog (e.g. `hc keys <t> down enter`), then `hc send`. Never blindly resend before reading (herdr-runtime.md §5).
+- **Always** put the brief in the launch (never `hc send` to a booting agent). For template launches, **always** check `first_message.sent` in the JSON (`false` → `hc read <t>`, resolve startup/trust dialog with `hc keys <t> down enter`, then resend `promptPath` via `steer --message-file`). Raw `--cmd` passes the task as a CLI argument so `firstMessageSent` is `null` — inspect with `hc get`/`hc read` if startup stalls. Never blindly resend before reading (herdr-runtime.md §5).
 - Fill every brief from [references/briefs.md](references/briefs.md), with `<neon_terminal>` expanded to your own `$HC_TERMINAL_ID`.
 
 ### Worktree isolation
@@ -162,13 +162,13 @@ Before dispatching any writer on a non-trivial task:
 
 ### Steering
 - **Mid-turn nudge (non-destructive):** `node scripts/herdr-orch.mjs steer --terminal <t> --message "<correction>" --if working` (raw: `hc send <t> --if working "<correction>"`). Agents queue it into the running turn.
-- **Hard redirect:** `steer ... --interrupt` (raw: `hc interrupt <t>` → check `outcome: stopped`, then `hc send <t> --if idle "<new direction>"`). `hc interrupt` stops the turn, not the process — context stays warm.
+- **Hard redirect:** `steer ... --interrupt` (verifies `outcome: stopped` before sending with `--if idle`, failing loudly on `still_working`; raw: `hc interrupt <t>` → verify `outcome: stopped`, then `hc send <t> --if idle "<new direction>"`). `hc interrupt` stops the turn, not the process — context stays warm.
 - Exit 10 `status_mismatch` → `hc get <t>` and pick the path matching its real status.
 - **Blocked safety:** `blocked` means a person is needed. Read the screen and `status.kind`. `question` within your rulings authority → answer it and log a ruling. `permission` or `auth` → **never approve on the user's behalf and never `--force` past it**: deny/escape and re-steer to an in-scope path, or surface it verbatim to the user.
 - **Cancel** a superseded lane: `hc interrupt <t>`, `hc kill <t>`, `hc rm <t>`; mark its dispatch superseded.
 
 ### Same-terminal repair loop (warm context)
-- When an implementer fails verification or review, advance its dispatch (`d1 → d2`) and send the targeted fix to the **same terminal** (`steer --message-file <fix brief> --if idle`) instead of cold-spawning. It preserves the agent's session, prompt cache, and file knowledge.
+- When an implementer fails verification or review, run `node scripts/herdr-orch.mjs repair --slug <slug> --lane <lane> --message-file <fix brief> [--if idle] [--interrupt]` (raw: advance state `d1 → d2`, `hc label <t> ulw.dispatch=d2`, then `hc send <t> --if idle "<fix>"`). It atomically reserves the new dispatch ID, relabels the live terminal so `status` fencing stays in sync, creates fresh report paths, and delivers the delta fix to the **same terminal** — keeping the agent's session, prompt cache, and file knowledge warm.
 - Escalate model/effort mid-session with the CLI's own `/model` (Claude, Codex) or reset polluted context with `/clear` (Claude) / `/new` (Codex); otherwise relaunch with the resume flag (`claude -r <id>`, `codex --no-daemon resume <id>`).
 - **Two-miss circuit breaker:** After **2 failed dispatches** by a lane on the same issue, change the slice boundary or swap/escalate the specialist instead of sending a longer prompt.
 - Lost terminal (`exit` with signal, host loss): `hc keep <t>` if launched with `--keep`; otherwise relaunch with the resume flag in the same worktree as a new dispatch.
@@ -184,7 +184,7 @@ Before dispatching any writer on a non-trivial task:
 3. **Two separate completion judgments (both required):**
    - **A. Scenario Acceptance:** Every pre-dispatch scenario exercised on its real user-facing surface with captured output/artifact. Missing a requested deliverable blocks completion even with zero crashes.
    - **B. Cross-Family Defect Review:** Always launch a **fresh** reviewer terminal (role `review`, read-only mode) — never `hc send` a new review to a previous reviewer. Pass neutral goal, scenario contract, `<claim-receipt-flags>`, the fixed snapshot diff, and live proof facts.
-   - **Machine-checked verdict:** reviewers write `.herdr-orch/reviews/<slug>/<lane>-<dispatchId>.json` (schema in briefs.md; plan-mode reviewers print it between `ULW-VERDICT-BEGIN/END` and you extract it via `hc read`). Gate on `node scripts/herdr-orch.mjs validate-review --file <path>`; non-zero exit = `HOLD · invalid verdict`.
+   - **Machine-checked verdict:** reviewers write `.herdr-orch/reviews/<slug>/<lane>-<dispatchId>.json` (schema in briefs.md; plan-mode reviewers print it between `ULW-VERDICT-BEGIN/END` and you extract it via `hc read`). Gate on `node scripts/herdr-orch.mjs validate-review --file <path> [--require-scenario S1,S2]`; non-zero exit (including empty `scenarios: []`, missing required scenarios, or `APPROVE` with `FAIL`/`UNVERIFIED`/blockers) = `HOLD · invalid verdict`.
 4. **Review contract:**
    - **Verdict:** `APPROVE` or `HOLD` (`HOLD` for any reproducible in-scope `P0`/`P1` defect **or** any failed/missing acceptance scenario).
    - **1. Blocking (`P0`/`P1` & failed scenarios):** `file:line`, minimal repro/trace or failed scenario name, and fix direction.

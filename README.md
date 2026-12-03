@@ -26,7 +26,7 @@ Rather than one-shot fire-and-forget subprocesses, every worker runs inside a **
 - **Manual-Only Activation** — Never self-triggers in the background. Loads strictly when you explicitly invoke `/herdr-neon-ulw` or `$herdr-neon-ulw`.
 - **Interactive Persistent Terminals (Zero Blind Subprocesses)** — Launches every Claude, Codex, and Antigravity worker interactively in `hc` (`--bg`, never `-p` / `exec`) so every worker stays visible in Herdr's Agents Sidebar, peekable by you, steerable mid-turn, interruptible without losing context, and warm-resumable for same-terminal repair loops.
 - **Event-Driven Monitoring & Live Steering** — Uses one-per-call `hc wait --children any|all` (zero polling, zero sleeps) with proactive 180 s check-in inspection (`hc ls`, `hc get`, `hc read --lines 80`), non-destructive mid-turn nudges (`hc send --if working`), hard redirects (`hc interrupt` + re-brief), and strict `blocked`-state safety (never `--force` past permission/auth prompts).
-- **CLI + Skill Reliability Layer** — Ships 8 ready-to-install Herdr Core agent templates (`templates/ulw-*.md`, with `codex --no-daemon` baked in) and a zero-dependency cross-platform helper CLI (`scripts/herdr-orch.mjs`) that eliminates shell-quoting bugs, automates git worktree isolation (missing in `hc`), verifies `first_message.sent`, validates JSON review verdicts, and enforces slug-scoped teardown — while raw `hc` commands remain first-class.
+- **CLI + Skill Reliability Layer** — Ships 9 ready-to-install Herdr Core agent templates (`templates/ulw-*.md`, with `codex --no-daemon` baked in, including read-only `ulw-astra-review`) and a zero-dependency cross-platform helper CLI (`scripts/herdr-orch.mjs`) that eliminates shell-quoting bugs, automates git worktree isolation (missing in `hc`), verifies `first_message.sent`, supports fenced same-terminal `repair`, validates JSON review verdicts, and enforces repo+slug-scoped teardown — while raw `hc` commands remain first-class.
 - **Task vs. Dispatch Fencing & File-Backed Mailbox** — Separates logical lane tasks from concrete dispatch attempts (`d1`, `d2`, ...) persisted in `.herdr-orch/state/<slug>.json`. Workers write verbose evidence to `.herdr-orch/reports/<slug>/<lane>-<dN>.md` and notify Neon via compact `≤ 1 KB` `hc send` notices; stale replies from superseded dispatches are dropped on sight.
 - **Strict Cross-Family Blind Review** — *Nobody reviews their own model family.* Hard and risky changes launch fresh cross-family reviewers in parallel against the same fixed snapshot SHA with zero cross-anchoring and machine-validated JSON verdicts (`validate-review`).
 - **Compaction-Proof State & Legacy Fallback** — Maintains a rewritten-in-place `.herdr-orch/<slug>.md` run ledger (≤ 40 lines) with `Stage × Certainty` tags, supports remote `hc` machines (`--on <machine>`), and includes an auto-detected legacy `herdr` v1 TUI translation table (`HERDR_ENV=1`).
@@ -80,7 +80,7 @@ git clone https://github.com/xLillium/herdr-neon-ulw.git .agents/skills/herdr-ne
 
 ### 2. Install the Herdr Core Agent Templates (Recommended)
 
-Install the 8 bundled `ulw-*.md` templates into `~/.config/herdr-core/templates` (or `%APPDATA%\herdr-core\templates` on Windows, honoring `$XDG_CONFIG_HOME`):
+Install the 9 bundled `ulw-*.md` templates into `~/.config/herdr-core/templates` (or `%APPDATA%\herdr-core\templates` on Windows, honoring `$XDG_CONFIG_HOME`):
 
 **macOS / Linux**
 ```bash
@@ -102,7 +102,7 @@ hc templates
 
 - **[Herdr](https://github.com/herdrdev/herdr-app)** + **[`herdr-core` (`hc`)](https://github.com/herdrdev/herdr-core)** installed and running (`hc` on `PATH`; `hc server status --json` healthy).
 - **Antigravity CLI (`agy`)** signed in with access to **Gemini 4 Neon** (`gemini-4-neon-high`, `gemini-4-neon-xhigh`, `gemini-4-carbon-high`, `gemini-4-hydrogen-medium`).
-- **Node.js 20+** (for the optional zero-dependency `scripts/herdr-orch.mjs` helper; raw `hc` works even without it).
+- **Node.js 20+** and **Git ≥ 2.36** (for `git worktree list -z` and the optional zero-dependency `scripts/herdr-orch.mjs` helper; raw `hc` works even without Node).
 - **Specialist CLIs** on `PATH` for the lanes you want active:
   - **Codex (`codex`)** — `gpt-6.2-astra`, `gpt-6.2-sol` *(always launched with `--no-daemon` inside `hc`)*
   - **Claude Code (`claude`)** — `opus`, `sonnet`, `fable`
@@ -158,8 +158,8 @@ Gemini 4 Neon classifies every request into one primary row, optionally layering
 | Slice Implemented By | Blind Dual Reviewers (Parallel, Fixed Snapshot SHA) |
 | :--- | :--- |
 | **Astra / Sol** (Codex) | Fresh **Neon** (`ulw-neon-review`) + **Fable 5.2** (`ulw-fable`) |
-| **Sonnet / Opus** (Claude) | **Astra** (`ulw-astra-xhigh` + `-s read-only`) + Fresh **Neon** (`ulw-neon-review`) |
-| **Neon** (Antigravity) | **Astra** (`ulw-astra-xhigh` + `-s read-only`) + **Fable 5.2** (`ulw-fable`) |
+| **Sonnet / Opus** (Claude) | **Astra** (`ulw-astra-review`) + Fresh **Neon** (`ulw-neon-review`) |
+| **Neon** (Antigravity) | **Astra** (`ulw-astra-review`) + **Fable 5.2** (`ulw-fable`) |
 
 ### Model Roster & Fallback Chains
 
@@ -167,7 +167,7 @@ Gemini 4 Neon classifies every request into one primary row, optionally layering
 | :--- | :--- | :--- | :--- |
 | **Neon** | `ulw-neon-review` | `agy --model gemini-4-neon-xhigh --mode plan` *(orchestrator: `gemini-4-neon-high`)* | `gemini-4-carbon-high` |
 | **Hydrogen** | `ulw-hydrogen` | `agy --model gemini-4-hydrogen-medium` | — |
-| **Astra** | `ulw-astra` / `ulw-astra-xhigh` | `codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high\|xhigh -c service_tier=fast` | `ulw-sol` |
+| **Astra** | `ulw-astra` / `ulw-astra-xhigh` / `ulw-astra-review` | `codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high\|xhigh -c service_tier=fast` *(`-s read-only` in `ulw-astra-review`)* | `ulw-sol` |
 | **Sol** | `ulw-sol` | `codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=medium -c service_tier=fast` | — |
 | **Opus 5.5** | `ulw-opus` | `claude --model opus --effort high` | `ulw-sonnet` |
 | **Sonnet 5.5** | `ulw-sonnet` | `claude --model sonnet --effort high` | — |
@@ -193,10 +193,10 @@ Same-family fallbacks are allowed on quota exhaustion or provider errors; silent
 <details>
 <summary><strong>Warm Same-Terminal Repair, Fencing &amp; Review Gates</strong></summary>
 
-- **Warm Repair Loops:** Instead of cold-spawning a new worker after review/test failures, Neon advances the dispatch ID (`d1 → d2`) and sends the delta fix to the **same live terminal**, keeping the worker's native Claude/Codex session, file memory, and prompt cache warm. After 2 failed dispatches on the same issue, Neon changes the slice or escalates the specialist.
-- **Task vs. Dispatch Fencing:** Every launch reserves a monotonic `dispatchId` (`d1`, `d2`, ...) in `.herdr-orch/state/<slug>.json` and tags the terminal with `ulw.dispatch=<dN>`. Any report from a superseded dispatch is ignored on sight.
-- **Machine-Checked Review Verdicts:** Reviewers write `.herdr-orch/reviews/<slug>/<lane>-<dN>.json` (or print between `ULW-VERDICT-BEGIN/END` in plan mode) and Neon gates completion on `node scripts/herdr-orch.mjs validate-review --file <path>`, which enforces the schema and rejects `APPROVE` if any blocker exists or any scenario is `FAIL`/`UNVERIFIED`.
-- **Verified Slug Teardown:** `node scripts/herdr-orch.mjs teardown --slug <slug>` verifies foreign child safety, kills and removes ONLY `ulw.slug=<slug>` terminals (double-checked via `hc get`), removes `.herdr-orch/worktrees/<slug>/*` and `herdr-orch/<slug>/*` branches, cleans scratch files, and reads back zero remaining resources.
+- **Warm Repair Loops:** Instead of cold-spawning a new worker after review/test failures, Neon runs `repair --slug <slug> --lane <lane> --message-file <fix>` to atomically advance the dispatch ID (`d1 → d2`), relabel the live terminal (`hc label <t> ulw.dispatch=d2`), and send the delta fix to the **same live terminal**, keeping the worker's native Claude/Codex session, file memory, and prompt cache warm. After 2 failed dispatches on the same issue, Neon changes the slice or escalates the specialist.
+- **Task vs. Dispatch Fencing:** Every launch reserves a monotonic `dispatchId` (`d1`, `d2`, ...) in `.herdr-orch/state/<slug>.json` and tags the terminal with `ulw.dispatch=<dN>` and `ulw.repo=<repoId>`. Any report from a superseded dispatch is ignored on sight.
+- **Machine-Checked Review Verdicts:** Reviewers write `.herdr-orch/reviews/<slug>/<lane>-<dN>.json` (or print between `ULW-VERDICT-BEGIN/END` in plan mode) and Neon gates completion on `node scripts/herdr-orch.mjs validate-review --file <path> [--require-scenario S1,S2]`, which enforces the schema and rejects `APPROVE` if `scenarios` is empty, a required scenario is missing, any blocker exists, or any scenario is `FAIL`/`UNVERIFIED`.
+- **Verified Repo + Slug Teardown:** `node scripts/herdr-orch.mjs teardown --slug <slug>` resolves live `parent` relationships via `hc get` to protect foreign dependent children, kills and removes ONLY terminals matching both `ulw.slug=<slug>` and this repository's `ulw.repo` (never touching another project's workers with the same slug), removes `.herdr-orch/worktrees/<slug>/*` and `herdr-orch/<slug>/*` branches (recording branch tip SHAs), cleans scratch files (`briefs`, `reports`, `reviews`, `state`, ledger), and reads back zero remaining resources.
 
 </details>
 
@@ -213,11 +213,13 @@ node scripts/herdr-orch.mjs worktree cleanup --slug SLUG [--lane LANE] [--cwd DI
 node scripts/herdr-orch.mjs dispatch --slug SLUG --lane LANE --role ROLE --family FAMILY \
   (--template NAME | --cmd JSON_ARGV) (--task TEXT | --brief-file FILE) \
   [--name NAME] [--cwd DIR] [--worktree PATH] [--on MACHINE] [--no-notify]
+node scripts/herdr-orch.mjs repair --slug SLUG --lane LANE (--message TEXT | --message-file FILE) \
+  [--terminal ADDRESS] [--if working|idle] [--interrupt] [--force] [--cwd DIR]
 node scripts/herdr-orch.mjs status --slug SLUG [--cwd DIR]
 node scripts/herdr-orch.mjs inspect --terminal ADDRESS [--lines N]
 node scripts/herdr-orch.mjs steer --terminal ADDRESS (--message TEXT | --message-file FILE) \
   [--if working|idle] [--interrupt] [--force]
-node scripts/herdr-orch.mjs validate-review --file FILE
+node scripts/herdr-orch.mjs validate-review --file FILE [--require-scenario NAMES]
 node scripts/herdr-orch.mjs install-templates [--dest DIR] [--force]
 node scripts/herdr-orch.mjs teardown --slug SLUG [--keep-worktrees] [--cwd DIR]
 ```
@@ -243,6 +245,7 @@ herdr-neon-ulw/
 ├── templates/
 │   ├── ulw-astra.md                 # Codex Astra (high) with --no-daemon
 │   ├── ulw-astra-xhigh.md           # Codex Astra (xhigh) with --no-daemon
+│   ├── ulw-astra-review.md          # Codex Astra (xhigh, -s read-only) defect reviewer
 │   ├── ulw-sol.md                   # Codex Sol (medium) with --no-daemon
 │   ├── ulw-sonnet.md                # Claude Sonnet 5.5 (high)
 │   ├── ulw-opus.md                  # Claude Opus 5.5 (high)

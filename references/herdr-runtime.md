@@ -184,6 +184,7 @@ Always interactive: **never** `claude -p`, `codex exec`, `agy -p`, or `pi -p`.
 | Hydrogen | `agy --model gemini-4-hydrogen-medium` | `ulw-hydrogen` | same |
 | Astra | `codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high -c service_tier=fast` | `ulw-astra` | `codex --no-daemon resume <id>` / `resume --last` |
 | Astra xhigh | same with `model_reasoning_effort=xhigh` | `ulw-astra-xhigh` | same |
+| Astra review | same with `model_reasoning_effort=xhigh -s read-only` | `ulw-astra-review` | fresh terminal |
 | Sol | `codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=medium -c service_tier=fast` | `ulw-sol` | same |
 | Opus 5.5 | `claude --model opus --effort high` | `ulw-opus` | `claude -r <id>` / `claude -c` |
 | Sonnet 5.5 | `claude --model sonnet --effort high` | `ulw-sonnet` | same |

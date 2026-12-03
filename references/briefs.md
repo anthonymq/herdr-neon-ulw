@@ -194,7 +194,7 @@ Report in this exact 4-part contract:
 
 ---
 
-## 5. Deep Defect Reviewer (`ulw-astra-xhigh` + `-s read-only`)
+## 5. Deep Defect Reviewer (`ulw-astra-review`: Astra xhigh, `-s read-only`)
 
 Use when **Claude** or **Neon** implemented a `Hard` / `+ Risky` slice (never when Codex implemented it).
 Blind dual review: never include the other reviewer's findings.
@@ -329,9 +329,7 @@ Machine-checked verdict (required):
   lines in your final message; Neon will extract it to <verdict_path>.
 ```
 
-Neon then runs `node scripts/herdr-orch.mjs validate-review --file <verdict_path>` and treats a non-zero exit
-as `HOLD · invalid verdict` (send the validator's error back to the **same** reviewer terminal once; a second
-invalid verdict counts as a missed review).
+Neon then runs `node scripts/herdr-orch.mjs validate-review --file <verdict_path> --require-scenario <S1,S2,...>` and treats a non-zero exit (including empty `scenarios: []`, blank names/evidence, missing required scenarios, or `APPROVE` with any blocker/`FAIL`/`UNVERIFIED`) as `HOLD · invalid verdict` (send the validator's error back to the **same** reviewer terminal once; a second invalid verdict counts as a missed review).
 
 ## Structured Review Verdict Schema
 

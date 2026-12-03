@@ -35,8 +35,9 @@ switch (cmd) {
     const id = 't' + state.next++
     const address = args.includes('--on') ? value('--on') + '/' + id : id
     const blocked = args.at(-1).includes('TRUST_DIALOG')
-    const terminal = { address, name: value('--name'), labels, cwd: value('--cwd'), state: 'live',
-      status: { state: blocked ? 'blocked' : 'idle' }, foreground: { cwd: value('--cwd') },
+    const cwd = args.includes('--cwd') ? value('--cwd') : null
+    const terminal = { address, name: value('--name'), labels, cwd, state: 'live',
+      status: { state: blocked ? 'blocked' : 'idle' }, foreground: { cwd },
       first_message: blocked ? { sent: false, reason: 'startup_timeout' } : null }
     state.terminals.push(terminal)
     if (args.at(-1).includes('FAIL_AFTER_SPAWN')) { fs.writeFileSync(db, JSON.stringify(state)); process.exit(1) }
@@ -45,17 +46,30 @@ switch (cmd) {
   }
   case 'ls':
     if (!args.includes('--all')) throw Error('missing list scope')
-    // Real CLI short rows omit labels and stringify status. Also return a
+    // Real CLI short rows omit labels and parent and stringify status. Also return a
     // foreign row despite the filter to exercise the helper's second check.
-    output = { terminals: state.terminals.map(({labels, status, ...t}) => ({ ...t, status: status?.state })),
+    output = { terminals: state.terminals.map(({labels, parent, die_with_parent, status, ...t}) => ({ ...t, status: status?.state })),
       hidden_finished: 0, machines: state.machines ?? [] }; break
   case 'get':
     output = get(args[0]); break
+  case 'label': {
+    const t = get(args[0])
+    for (const pair of args.slice(1).filter(a => a.includes('='))) {
+      const idx = pair.indexOf('=')
+      t.labels[pair.slice(0, idx)] = pair.slice(idx + 1)
+    }
+    output = { labels: t.labels }; break
+  }
   case 'read':
     if (!get(args[0]) || !args.includes('--lines')) throw Error('bad read')
     output = 'screen: ' + args[0] + ' (' + value('--lines') + ')'; break
-  case 'interrupt':
-    get(args[0]).status = { state: 'idle' }; output = { outcome: 'stopped' }; break
+  case 'interrupt': {
+    const t = get(args[0])
+    if (t.interruptOutcome && t.interruptOutcome !== 'stopped') {
+      output = { outcome: t.interruptOutcome }; break
+    }
+    t.status = { state: 'idle' }; output = { outcome: 'stopped' }; break
+  }
   case 'send': {
     const end = args.indexOf('--')
     const [target, message] = end < 0 ? args : args.slice(end + 1)
@@ -150,8 +164,11 @@ test('preflight reports runtime, reachable templates, executable availability an
   }
   assert.equal(f.invoke(['preflight'], absent).runtime, 'none')
   assert.equal(f.invoke(['preflight'], { ...absent, HERDR_ENV: '1' }).runtime, 'herdr-legacy')
-  assert.equal(f.ok('-h').usage.length, 11)
-  assert.equal(f.ok('worktree', 'diff', '--help').usage.length, 11)
+  const outside = f.invoke(['preflight'], { HC_TERMINAL_ID: '', HC_TERMINAL_SOCKET: '', HC_SESSION: '', HERDR_ENV: '', HERDR_PANE_ID: '', HERDR_WORKSPACE_ID: '' })
+  assert.equal(outside.runtime, 'hc-outside')
+  assert.equal(outside.insideHerdr, false)
+  assert.equal(f.ok('-h').usage.length, 12)
+  assert.equal(f.ok('worktree', 'diff', '--help').usage.length, 12)
   f.error('USAGE', 'unexpected')
 })
 
@@ -210,7 +227,9 @@ test('dispatch fences generations, forwards paths and argv literally, and report
   const b = f.ok(...assign, '--template', 'ulw-astra', '--task', 'TRUST_DIALOG', '--name', 'retry')
   assert.equal(b.firstMessageSent, false)
   assert.equal(b.firstMessageReason, 'startup_timeout')
-  for (const cmd of ['hc read', 'hc keys', 'hc send']) assert.ok(b.nextAction.includes(cmd + ' ' + b.terminal))
+  assert.equal(fs.existsSync(b.promptPath), true)
+  for (const cmd of ['hc read', 'hc keys', 'steer --terminal']) assert.ok(b.nextAction.includes(cmd + ' ' + b.terminal))
+  assert.ok(b.nextAction.includes(b.promptPath))
   fs.writeFileSync(b.reviewPath, '{}')
   const st = f.ok('status', ...slug).terminals
   assert.deepEqual(st.map(x => [x.dispatchId, x.active, x.stale, x.reportExists, x.reviewExists]),
@@ -221,8 +240,11 @@ test('dispatch fences generations, forwards paths and argv literally, and report
   assert.equal(c.firstMessageSent, null)
   assert.equal(c.terminal, 'builder/t3')
   assert.deepEqual(f.state().calls.at(-1).slice(-3, -1), ['codex', '--no-daemon'])
+  const dRemoteNoCwd = f.ok(...assign, '--cmd', '["codex","--no-daemon"]', '--task', 'remote default home', '--on', 'builder')
+  assert.equal(dRemoteNoCwd.cwd, null)
+  assert.ok(!f.state().calls.at(-1).includes('--cwd'))
   const disk = JSON.parse(fs.readFileSync(path.join(f.repo, '.herdr-orch/state/widgets.json'), 'utf8'))
-  assert.deepEqual(disk.lanes.core.dispatches.map(e => e.phase), ['superseded','superseded','active'])
+  assert.deepEqual(disk.lanes.core.dispatches.map(e => e.phase), ['superseded','superseded','superseded','active'])
 })
 
 test('inspect and steer preserve screen evidence, refuse blocked terminals, and order intentional overrides', t => {
@@ -256,6 +278,9 @@ test('validate-review rejects malformed, extra, mistyped and inconsistent verdic
   const blocker = { location: 'a:1', repro: 'start', fixDirection: 'handle input' }
   for (const [patch, code] of [
     [{ blocking: [blocker] }, 'INCONSISTENT_APPROVE'],
+    [{ scenarios: [] }, 'INCONSISTENT_APPROVE'],
+    [{ scenarios: [{ ...scenario, name: '   ' }] }, 'INVALID_REVIEW'],
+    [{ scenarios: [{ ...scenario, evidence: '' }] }, 'INVALID_REVIEW'],
     [{ scenarios: [{ ...scenario, status: 'FAIL' }] }, 'INCONSISTENT_APPROVE'],
     [{ scenarios: [{ ...scenario, status: 'UNVERIFIED' }] }, 'INCONSISTENT_APPROVE'],
     [{ scenarios: [{ ...scenario, extra: true }] }, 'INVALID_REVIEW'],
@@ -265,16 +290,20 @@ test('validate-review rejects malformed, extra, mistyped and inconsistent verdic
     fs.writeFileSync(file, JSON.stringify({ ...good, ...patch }))
     f.error(code, ...args)
   }
+  fs.writeFileSync(file, JSON.stringify(good))
+  assert.equal(f.ok(...args, '--require-scenario', 'run').verdict, 'APPROVE')
+  f.error('MISSING_SCENARIO', ...args, '--require-scenario', 'run,edge')
   fs.writeFileSync(file, JSON.stringify({ ...good, verdict: 'HOLD', blocking: [blocker] }))
   assert.equal(f.ok(...args).verdict, 'HOLD')
 })
 
-test('install-templates validates and installs the eight agent commands with default readiness', t => {
+test('install-templates validates and installs the nine agent commands with default readiness', t => {
   const f = fixture(t)
   const { installed, dest } = f.ok('install-templates')
   const expected = {
     astra: 'codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high -c service_tier=fast',
     'astra-xhigh': 'codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=xhigh -c service_tier=fast',
+    'astra-review': 'codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=xhigh -c service_tier=fast -s read-only',
     sol: 'codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=medium -c service_tier=fast',
     sonnet: 'claude --model sonnet --effort high', opus: 'claude --model opus --effort high',
     fable: 'claude --model fable --effort high --permission-mode plan',
@@ -306,9 +335,13 @@ test('teardown keeps foreign worktrees, branches, terminals and artifacts; suppo
   const keep = f.ok('teardown', ...slug, '--keep-worktrees')
   assert.deepEqual(keep.keptWorktrees, [w.worktreePath])
   assert.deepEqual(keep.removedTerminals, [a.terminal])
-  for (const file of ['state/widgets.json','reports/widgets','reviews/widgets','widgets.md']) assert.equal(fs.existsSync(path.join(scratch, file)), false)
+  for (const file of ['briefs/widgets','reports/widgets','reviews/widgets','widgets.md']) assert.equal(fs.existsSync(path.join(scratch, file)), false)
+  // Kept worktrees remain diffable via state baseSha until cleaned up:
+  assert.equal(f.ok('worktree', 'diff', ...lane).baseSha, w.baseSha)
   const receipt = f.ok('teardown', ...slug)
   assert.deepEqual(receipt.removedBranches, [w.branch])
+  assert.equal(receipt.removedBranchTips[w.branch], w.baseSha)
+  assert.equal(fs.existsSync(path.join(scratch, 'state/widgets.json')), false)
   assert.deepEqual(receipt.remainingTerminals, [])
   assert.deepEqual(receipt.remainingWorktrees, [])
   assert.ok(fs.existsSync(foreign.worktreePath))
@@ -378,4 +411,49 @@ test('teardown retains evidence for a disconnected machine and protects foreign 
   db.terminals[0].die_with_parent = false
   fs.writeFileSync(f.db, JSON.stringify(db))
   assert.deepEqual(f.ok('teardown', ...slug).removedTerminals, [receipt.terminal])
+})
+
+test('repair advances fencing in-place, steer rejects failed interrupt, and teardown isolates repos sharing a slug', t => {
+  const f = fixture(t)
+  // Seed another repository's live terminal using the exact same slug 'widgets'
+  const db0 = f.state()
+  db0.terminals.push({
+    address: 'totherrepo', state: 'live', status: { state: 'working' },
+    labels: { 'ulw.slug': 'widgets', 'ulw.lane': 'core', 'ulw.dispatch': 'd1', 'ulw.repo': 'deadbeef0000' },
+  })
+  fs.writeFileSync(f.db, JSON.stringify(db0))
+  const first = f.ok(...assign, '--template', 'ulw-astra', '--task', 'initial slice')
+  // Simulate failed interrupt (still_working) -> steer & repair must refuse without sending or mutating state
+  const db1 = f.state()
+  db1.terminals.find(x => x.address === first.terminal).interruptOutcome = 'still_working'
+  fs.writeFileSync(f.db, JSON.stringify(db1))
+  f.error('INTERRUPT_FAILED', 'steer', '--terminal', first.terminal, '--interrupt', '--message', 'redirect')
+  f.error('INTERRUPT_FAILED', 'repair', ...lane, '--interrupt', '--message', 'fix bug')
+  assert.equal(f.ok('status', ...slug).terminals[0].dispatchId, 'd1')
+  // Clear simulated failure and run warm same-terminal repair
+  const db2 = f.state()
+  delete db2.terminals.find(x => x.address === first.terminal).interruptOutcome
+  fs.writeFileSync(f.db, JSON.stringify(db2))
+  const rep = f.ok('repair', ...lane, '--interrupt', '--message', 'Apply delta for <dispatchId> at <report_path> via <neon_terminal>')
+  assert.equal(rep.dispatchId, 'd2')
+  assert.equal(rep.previousDispatchId, 'd1')
+  assert.equal(rep.terminal, first.terminal)
+  const st = f.ok('status', ...slug).terminals
+  assert.equal(st.length, 1)
+  assert.equal(st[0].dispatchId, 'd2')
+  assert.equal(st[0].active, true)
+  assert.equal(st[0].stale, false)
+  // Teardown must remove ONLY this repo's terminal and preserve totherrepo with same slug
+  const td = f.ok('teardown', ...slug)
+  assert.deepEqual(td.removedTerminals, [first.terminal])
+  assert.ok(f.state().terminals.some(x => x.address === 'totherrepo'))
+})
+
+test('stale dead-PID lock is reclaimed automatically', t => {
+  const f = fixture(t)
+  const lockDir = path.join(f.repo, '.herdr-orch', 'state', 'widgets.lock')
+  fs.mkdirSync(lockDir, { recursive: true })
+  fs.writeFileSync(path.join(lockDir, 'owner.json'), JSON.stringify({ pid: 999999, createdAt: Date.now() - 10000 }))
+  const w = f.ok('worktree', 'create', ...lane)
+  assert.equal(w.branch, 'herdr-orch/widgets/core')
 })

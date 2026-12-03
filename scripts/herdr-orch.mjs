@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -10,10 +11,11 @@ const usage = [
   'worktree diff --slug SLUG --lane LANE [--owned PATHS] [--cwd DIR]',
   'worktree cleanup --slug SLUG [--lane LANE] [--cwd DIR]',
   'dispatch --slug SLUG --lane LANE --role ROLE --family FAMILY (--template NAME | --cmd JSON_ARGV) (--task TEXT | --brief-file FILE) [--name NAME] [--cwd DIR] [--worktree PATH] [--on MACHINE] [--no-notify]',
+  'repair --slug SLUG --lane LANE (--message TEXT | --message-file FILE) [--terminal ADDRESS] [--if working|idle] [--interrupt] [--force] [--cwd DIR]',
   'status --slug SLUG [--cwd DIR]',
   'inspect --terminal ADDRESS [--lines N]',
   'steer --terminal ADDRESS (--message TEXT | --message-file FILE) [--if working|idle] [--interrupt] [--force]',
-  'validate-review --file FILE',
+  'validate-review --file FILE [--require-scenario NAMES]',
   'install-templates [--dest DIR] [--force]',
   'teardown --slug SLUG [--keep-worktrees] [--cwd DIR]',
 ]
@@ -117,16 +119,17 @@ function preflight(o) {
   const server = cli.hc ? optional(() => hc(['server', 'status', '--json'])) : null
   const hcReachable = Boolean(server && server.running !== false)
   const parentTerminal = process.env.HC_TERMINAL_ID || null
+  const insideHerdr = Boolean(parentTerminal)
   const coreEnv = parentTerminal || process.env.HC_TERMINAL_SOCKET || process.env.HC_SESSION
   const legacyEnv = process.env.HERDR_ENV === '1' || process.env.HERDR_PANE_ID || process.env.HERDR_WORKSPACE_ID
-  const runtime = coreEnv ? 'hc' : legacyEnv ? 'herdr-legacy' : hcReachable ? 'hc' : 'none'
+  const runtime = coreEnv ? 'hc' : legacyEnv ? 'herdr-legacy' : hcReachable ? 'hc-outside' : 'none'
   const templates = hcReachable ? hc(['templates', '--json']) : []
   const gitStatus = optional(() => ({
     branch: optional(() => git(cwd, 'symbolic-ref', '--short', 'HEAD').trim()),
     headSha: optional(() => git(cwd, 'rev-parse', '--verify', 'HEAD').trim()),
     clean: git(cwd, 'status', '--porcelain', '--untracked-files=normal').length === 0,
   }))
-  return { runtime, cli, hcReachable, parentTerminal, templates: templates.templates ?? templates, git: gitStatus }
+  return { runtime, insideHerdr, cli, hcReachable, parentTerminal, templates: templates.templates ?? templates, git: gitStatus }
 }
 
 // All scratch mutations go through this path guard, including state reads used
@@ -145,8 +148,9 @@ function within(root, ...parts) {
 
 function repo(o) {
   const root = fs.realpathSync(git(path.resolve(o.cwd ?? '.'), 'rev-parse', '--show-toplevel').trimEnd())
+  const repoId = crypto.createHash('sha256').update(root).digest('hex').slice(0, 12)
   const scratch = (...parts) => within(root, '.herdr-orch', ...parts)
-  return { root, scratch, stateFile: scratch('state', o.slug + '.json') }
+  return { root, repoId, scratch, stateFile: scratch('state', o.slug + '.json') }
 }
 
 function ignoreScratch(root) {
@@ -175,21 +179,37 @@ function save(ctx, state) {
   try { fs.renameSync(tmp, ctx.stateFile) } finally { fs.rmSync(tmp, { force: true }) }
 }
 
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try { process.kill(pid, 0); return true } catch (error) { return error.code !== 'ESRCH' }
+}
+
 async function locked(ctx, slug, action) {
   fs.mkdirSync(ctx.scratch('state'), { recursive: true })
   const lock = ctx.scratch('state', slug + '.lock')
+  const ownerFile = path.join(lock, 'owner.json')
   const until = Date.now() + 120000
   for (;;) {
-    try { fs.mkdirSync(lock); break } catch (error) {
+    try {
+      fs.mkdirSync(lock)
+      fs.writeFileSync(ownerFile, JSON.stringify({ pid: process.pid, createdAt: Date.now() }) + '\n')
+      break
+    } catch (error) {
       if (error.code !== 'EEXIST') throw error
+      const owner = optional(() => JSON.parse(fs.readFileSync(ownerFile, 'utf8')))
+      const age = Date.now() - (owner?.createdAt ?? fs.statSync(lock, { throwIfNoEntry: false })?.mtimeMs ?? Date.now())
+      if (owner && !pidAlive(owner.pid) && age > 2000) {
+        fs.rmSync(lock, { recursive: true, force: true })
+        continue
+      }
       if (Date.now() >= until) fail('STATE_BUSY', 'Timed out waiting for ' + lock + '. Check for an interrupted helper before removing this lock.')
       await new Promise(resolve => setTimeout(resolve, 100))
     }
   }
   try {
     ignoreScratch(ctx.root)
-    return action(readState(ctx, slug))
-  } finally { fs.rmdirSync(lock) }
+    return await action(readState(ctx, slug))
+  } finally { fs.rmSync(lock, { recursive: true, force: true }) }
 }
 
 function lanePaths(ctx, slug, lane) {
@@ -268,7 +288,14 @@ function inventory(ctx, slug, lane) {
 function cleanWorktrees(ctx, o, state) {
   const { slug, lane } = o
   const { worktrees, branches } = inventory(ctx, slug, lane)
-  for (const file of worktrees) git(ctx.root, 'worktree', 'remove', '--force', '--', file)
+  const removedBranchTips = Object.create(null)
+  for (const branch of branches) {
+    removedBranchTips[branch] = optional(() => git(ctx.root, 'rev-parse', '--verify', 'refs/heads/' + branch).trim())
+  }
+  for (const file of worktrees) {
+    git(ctx.root, 'worktree', 'remove', '--force', '--', file)
+    if (fs.existsSync(file)) fail('WORKTREE_LOCKED', 'Worktree directory still exists after removal (check open handles): ' + file, { worktreePath: file })
+  }
   for (const branch of branches) git(ctx.root, 'branch', '-D', '--', branch)
   // A normal global prune could unregister an unrelated, temporarily absent checkout.
   const prunable = run('git', ['worktree', 'prune', '--dry-run', '--verbose'], ctx.root, true)
@@ -282,7 +309,7 @@ function cleanWorktrees(ctx, o, state) {
       delete record.worktreePath
     }
   }
-  return { slug, worktrees, branches }
+  return { slug, worktrees, branches, removedBranchTips }
 }
 
 function commandArgv(o) {
@@ -320,7 +347,20 @@ function address(value) {
 
 function receiptPaths(ctx, slug, lane, dispatchId) {
   const stem = lane + '-' + dispatchId
-  return { reportPath: ctx.scratch('reports', slug, stem + '.md'), reviewPath: ctx.scratch('reviews', slug, stem + '.json') }
+  return {
+    reportPath: ctx.scratch('reports', slug, stem + '.md'),
+    reviewPath: ctx.scratch('reviews', slug, stem + '.json'),
+    promptPath: ctx.scratch('briefs', slug, stem + '.prompt.md'),
+  }
+}
+
+function expandBrief(text, { dispatchId, reportPath, reviewPath, parentId }) {
+  let out = text
+    .replaceAll('<dispatchId>', () => dispatchId)
+    .replaceAll('<report_path>', () => reportPath)
+    .replaceAll('<verdict_path>', () => reviewPath)
+  if (parentId) out = out.replaceAll('<neon_terminal>', () => parentId)
+  return out
 }
 
 function prepareDispatch(ctx, o, state, argv, task) {
@@ -330,15 +370,13 @@ function prepareDispatch(ctx, o, state, argv, task) {
   const dispatchId = 'd' + (history.length + 1)
   const name = o.name ?? defaultName(slug, lane, dispatchId)
   if (!/^[a-z0-9_-]{1,32}$/.test(name)) fail('USAGE', 'Invalid hc terminal name')
-  const cwd = o.on && o.worktree ? o.worktree : path.resolve(o.worktree ?? record.worktreePath ?? o.cwd ?? ctx.root)
-  const { reportPath, reviewPath } = receiptPaths(ctx, slug, lane, dispatchId)
-  for (const file of [reportPath, reviewPath]) fs.mkdirSync(path.dirname(file), { recursive: true })
+  const cwd = o.on
+    ? (o.worktree ?? o.cwd ?? null)
+    : path.resolve(o.worktree ?? record.worktreePath ?? o.cwd ?? ctx.root)
+  const { reportPath, reviewPath, promptPath } = receiptPaths(ctx, slug, lane, dispatchId)
+  for (const file of [reportPath, reviewPath, promptPath]) fs.mkdirSync(path.dirname(file), { recursive: true })
   const parentId = process.env.HC_TERMINAL_ID || null
-  let expandedTask = task
-    .replaceAll('<dispatchId>', dispatchId)
-    .replaceAll('<report_path>', reportPath)
-    .replaceAll('<verdict_path>', reviewPath)
-  if (parentId) expandedTask = expandedTask.replaceAll('<neon_terminal>', parentId)
+  const expandedTask = expandBrief(task, { dispatchId, reportPath, reviewPath, parentId })
   const reportTarget = parentId
     ? 'hc send ' + parentId + ' "[' + lane + '/' + dispatchId + '] DONE|BLOCKED: <summary>; report: ' + reportPath + '"'
     : 'hc get on your own HC_TERMINAL_ID to read its parent field, then hc send <parent-address>'
@@ -351,12 +389,16 @@ function prepareDispatch(ctx, o, state, argv, task) {
     'When finished or blocked, report back via ' + reportTarget + '. Include the assignment ID and artifact path.',
     '', expandedTask,
   ].join('\n')
+  fs.writeFileSync(promptPath, prompt + '\n')
   const nameArgs = name.startsWith('-') ? ['--name=' + name] : ['--name', name]
-  const args = ['run', '--bg', '--json', ...nameArgs, '--cwd', cwd]
+  const args = ['run', '--bg', '--json', ...nameArgs]
+  if (cwd) args.push('--cwd', cwd)
   if (o.on) args.push('--on', o.on)
   if (o['no-notify']) args.push('--no-notify')
-  for (const [k,v] of Object.entries({ slug, lane, role, dispatch: dispatchId, family })) args.push('--label', 'ulw.' + k + '=' + v)
-  const entry = { dispatchId, name, cwd, role, family, machine: o.on, launcherPid: process.pid, phase: 'launching', reportPath, reviewPath }
+  for (const [k, v] of Object.entries({ slug, lane, role, dispatch: dispatchId, family, repo: ctx.repoId })) {
+    args.push('--label', 'ulw.' + k + '=' + v)
+  }
+  const entry = { dispatchId, name, cwd, role, family, machine: o.on, launcherPid: process.pid, phase: 'launching', reportPath, reviewPath, promptPath }
   history.push(entry)
   // Reserve before spawning. Even an ambiguous launch or process failure must
   // not reuse a generation already printed on a live terminal.
@@ -385,7 +427,7 @@ async function dispatch(ctx, o) {
   const firstMessageSent = result.first_message?.sent ?? (o.template ? false : null)
   const firstMessageReason = result.first_message?.reason ?? (o.template
     ? (firstMessageSent ? null : 'No first_message receipt from hc') : 'Task supplied as a program argument')
-  const { name, cwd, reportPath, reviewPath } = await locked(ctx, slug, state => {
+  const { name, cwd, reportPath, reviewPath, promptPath } = await locked(ctx, slug, state => {
     const record = state.lanes[lane]
     const history = record.dispatches
     const index = history.findIndex(item => item.dispatchId === dispatchId)
@@ -400,9 +442,97 @@ async function dispatch(ctx, o) {
     save(ctx, state)
     return entry
   })
-  const receipt = { slug, lane, dispatchId, terminal, name, cwd, firstMessageSent, firstMessageReason, reportPath, reviewPath }
-  if (firstMessageSent === false) receipt.nextAction = 'Inspect hc read ' + terminal + ', resolve the startup/trust dialog with hc keys ' + terminal + ' if appropriate, then use hc send ' + terminal + ' with the assignment.'
+  const receipt = { slug, lane, dispatchId, terminal, name, cwd, firstMessageSent, firstMessageReason, reportPath, reviewPath, promptPath }
+  if (firstMessageSent === false) {
+    receipt.nextAction = 'Inspect hc read ' + terminal + ', resolve the startup/trust dialog with hc keys ' + terminal + ' if appropriate, then resend via steer --terminal ' + terminal + ' --message-file ' + promptPath + '.'
+  }
   return receipt
+}
+
+function runInterruptAndSend(terminal, message, { ifStatus, interrupt, force }) {
+  const meta = hc(['get', terminal, '--json'])
+  if (meta.state === 'finished') fail('TERMINAL_FINISHED', 'Terminal has already exited: ' + terminal, { terminal })
+  if ((meta.status?.state ?? meta.status) === 'blocked' && !force) {
+    fail('TERMINAL_BLOCKED', 'Read the blocked terminal before answering its dialog', {
+      terminal, screen: run(hcBin, ['read', terminal, '--lines', '40']),
+    })
+  }
+  let interruptResult = null
+  if (interrupt) {
+    interruptResult = hc(['interrupt', terminal, '--json'])
+    if (interruptResult.outcome && interruptResult.outcome !== 'stopped') {
+      fail('INTERRUPT_FAILED', 'Interrupt did not stop the active turn (' + interruptResult.outcome + '); inspect before sending', {
+        terminal, interrupt: interruptResult,
+      })
+    }
+  }
+  const effectiveIf = ifStatus ?? (interrupt ? 'idle' : undefined)
+  const flags = ['--json']
+  if (effectiveIf) flags.push('--if', effectiveIf)
+  if (force) flags.push('--force')
+  const sent = hc(['send', ...flags, '--', terminal, message])
+  return { meta, interrupt: interruptResult, sent }
+}
+
+async function repair(ctx, o) {
+  const { slug, lane } = o
+  if ('if' in o && !['idle', 'working'].includes(o.if)) fail('USAGE', '--if must be working or idle')
+  const rawMessage = readInput(o, 'message', 'message-file')
+  return locked(ctx, slug, state => {
+    const record = state.lanes[lane]
+    if (!record || !(record.dispatches ?? []).length) fail('NO_LANE', 'No existing dispatches for lane ' + slug + '/' + lane)
+    const active = record.dispatches.find(d => d.dispatchId === record.activeDispatchId) ?? record.dispatches.at(-1)
+    const terminal = address(o.terminal ?? active.terminal)
+    const history = record.dispatches
+    const dispatchId = 'd' + (history.length + 1)
+    const { reportPath, reviewPath, promptPath } = receiptPaths(ctx, slug, lane, dispatchId)
+    for (const file of [reportPath, reviewPath, promptPath]) fs.mkdirSync(path.dirname(file), { recursive: true })
+    const parentId = process.env.HC_TERMINAL_ID || null
+    const expanded = expandBrief(rawMessage, { dispatchId, reportPath, reviewPath, parentId })
+    const reportTarget = parentId
+      ? 'hc send ' + parentId + ' "[' + lane + '/' + dispatchId + '] DONE|BLOCKED: <summary>; report: ' + reportPath + '"'
+      : 'hc get on your own HC_TERMINAL_ID to read its parent field, then hc send <parent-address>'
+    const fullMessage = [
+      'Repair assignment ' + slug + '/' + lane + '/' + dispatchId + ' (replaces ' + (record.activeDispatchId ?? 'prior') + ').',
+      'Write updated evidence to ' + reportPath + '. Report back via ' + reportTarget + '.',
+      '', expanded,
+    ].join('\n')
+    fs.writeFileSync(promptPath, fullMessage + '\n')
+    const prevActive = record.activeDispatchId
+    const meta = hc(['get', terminal, '--json'])
+    if (meta.state === 'finished') fail('TERMINAL_FINISHED', 'Terminal has exited; relaunch via dispatch instead: ' + terminal, { terminal })
+    if ((meta.status?.state ?? meta.status) === 'blocked' && !o.force) {
+      fail('TERMINAL_BLOCKED', 'Read the blocked terminal before answering its dialog', {
+        terminal, screen: run(hcBin, ['read', terminal, '--lines', '40']),
+      })
+    }
+    let interrupt = null
+    if (o.interrupt) {
+      interrupt = hc(['interrupt', terminal, '--json'])
+      if (interrupt.outcome && interrupt.outcome !== 'stopped') {
+        fail('INTERRUPT_FAILED', 'Interrupt did not stop the active turn (' + interrupt.outcome + '); state unchanged', {
+          terminal, interrupt,
+        })
+      }
+    }
+    const priorEntry = history.find(d => d.dispatchId === prevActive)
+    if (priorEntry) priorEntry.phase = 'superseded'
+    const entry = {
+      dispatchId, name: active.name, cwd: active.cwd, role: active.role, family: active.family,
+      machine: active.machine, terminal, launcherPid: process.pid, phase: 'active',
+      repairedFrom: prevActive, reportPath, reviewPath, promptPath,
+    }
+    history.push(entry)
+    record.activeDispatchId = dispatchId
+    save(ctx, state)
+    hc(['label', terminal, 'ulw.dispatch=' + dispatchId, '--json'])
+    const effectiveIf = o.if ?? (o.interrupt ? 'idle' : undefined)
+    const flags = ['--json']
+    if (effectiveIf) flags.push('--if', effectiveIf)
+    if (o.force) flags.push('--force')
+    const sent = hc(['send', ...flags, '--', terminal, fullMessage])
+    return { slug, lane, dispatchId, previousDispatchId: prevActive, terminal, reportPath, reviewPath, promptPath, interrupt, sent }
+  })
 }
 
 function queryTerminals(slug) {
@@ -413,23 +543,33 @@ function queryTerminals(slug) {
   return { rows, machines: list.machines ?? [] }
 }
 
-function listTerminals(slug, verifyState) {
+function listTerminals(ctx, slug, state, verifyMachines = false) {
   const { rows, machines } = queryTerminals(slug)
-  if (verifyState) {
-    const known = new Set(Object.values(verifyState.lanes).flatMap(l => (l.dispatches ?? []).map(d => d.machine).filter(Boolean)))
+  if (verifyMachines && state) {
+    const known = new Set(Object.values(state.lanes).flatMap(l => (l.dispatches ?? []).map(d => d.machine).filter(Boolean)))
     for (const name of known) {
       if (!machines.some(m => m.name === name && m.state === 'connected')) {
         fail('MACHINE_UNAVAILABLE', 'Cannot verify remote terminals until ' + name + ' reconnects')
       }
     }
   }
+  const recordedAddresses = new Set(
+    Object.values(state?.lanes ?? {}).flatMap(l => (l.dispatches ?? []).map(d => d.terminal).filter(Boolean))
+  )
   // hc's compact CLI list omits labels even though the server filtered by them.
+  // Also scope strictly to this repository (ulw.repo === ctx.repoId or recorded in this repo's state).
   return rows.map(t => t.labels ? t : hc(['get', address(t.address ?? t.terminal), '--json']))
-    .filter(t => t.labels?.['ulw.slug'] === slug)
+    .filter(t => {
+      if (t.labels?.['ulw.slug'] !== slug) return false
+      const addr = address(t.address ?? t.terminal)
+      const labelRepo = t.labels?.['ulw.repo']
+      if (labelRepo) return labelRepo === ctx.repoId
+      return recordedAddresses.has(addr)
+    })
 }
 
 function status(ctx, o, state) {
-  const terminals = listTerminals(o.slug).map(t => {
+  const terminals = listTerminals(ctx, o.slug, state).map(t => {
     const lane = t.labels['ulw.lane']
     const dispatchId = t.labels['ulw.dispatch']
     const record = state.lanes[lane]
@@ -466,17 +606,9 @@ function steer(o) {
   const terminal = address(o.terminal)
   const message = readInput(o, 'message', 'message-file')
   if ('if' in o && !['idle', 'working'].includes(o.if)) fail('USAGE', '--if must be working or idle')
-  const meta = hc(['get', terminal, '--json'])
-  if ((meta.status?.state ?? meta.status) === 'blocked' && !o.force) {
-    fail('TERMINAL_BLOCKED', 'Read the blocked terminal before answering its dialog', {
-      terminal, screen: run(hcBin, ['read', terminal, '--lines', '40']),
-    })
-  }
-  const interrupt = o.interrupt ? hc(['interrupt', terminal, '--json']) : null
-  const flags = ['--json']
-  if (o.if) flags.push('--if', o.if)
-  if (o.force) flags.push('--force')
-  const sent = hc(['send', ...flags, '--', terminal, message])
+  const { interrupt, sent } = runInterruptAndSend(terminal, message, {
+    ifStatus: o.if, interrupt: Boolean(o.interrupt), force: Boolean(o.force),
+  })
   return { terminal, interrupt, sent }
 }
 
@@ -499,12 +631,24 @@ function validateReview(o) {
       const location = section + '[' + i + ']'
       fields(row, keys, location)
       for (const key of keys) check(typeof row[key] === 'string', location + '.' + key)
-      if (section === 'scenarios') check(['PASS', 'FAIL', 'UNVERIFIED'].includes(row.status), location + '.status')
+      if (section === 'scenarios') {
+        check(['PASS', 'FAIL', 'UNVERIFIED'].includes(row.status), location + '.status')
+        check(row.name.trim().length > 0, location + '.name')
+        check(row.evidence.trim().length > 0, location + '.evidence')
+      }
     }
   }
   check(Array.isArray(review.followUps) && review.followUps.every(item => typeof item === 'string'), 'followUps')
-  if (review.verdict === 'APPROVE' && (review.blocking.length || review.scenarios.some(s => s.status !== 'PASS'))) {
-    fail('INCONSISTENT_APPROVE', 'APPROVE requires zero blockers and every scenario PASS (no FAIL or UNVERIFIED)')
+  const requiredScenarios = o['require-scenario']
+    ? o['require-scenario'].split(',').map(s => s.trim()).filter(Boolean)
+    : []
+  for (const name of requiredScenarios) {
+    if (!review.scenarios.some(s => s.name === name)) {
+      fail('MISSING_SCENARIO', 'Required acceptance scenario missing from review: ' + name, { missingScenario: name })
+    }
+  }
+  if (review.verdict === 'APPROVE' && (!review.scenarios.length || review.blocking.length || review.scenarios.some(s => s.status !== 'PASS'))) {
+    fail('INCONSISTENT_APPROVE', 'APPROVE requires at least one scenario, zero blockers, and every scenario PASS (no FAIL or UNVERIFIED)')
   }
   return { verdict: review.verdict, review }
 }
@@ -543,18 +687,20 @@ function installTemplates(o) {
 function teardown(ctx, o, state) {
   const { slug } = o
   // Validate deletion targets before ending any workers. Evidence survives partial failures.
-  const artifacts = [ctx.scratch('reports', slug), ctx.scratch('reviews', slug), ctx.scratch(slug + '.md')]
+  const artifacts = [ctx.scratch('briefs', slug), ctx.scratch('reports', slug), ctx.scratch('reviews', slug), ctx.scratch(slug + '.md')]
   const before = inventory(ctx, slug)
   const removedTerminals = []
-  const targets = listTerminals(slug, state)
+  const targets = listTerminals(ctx, slug, state, true)
   const addresses = new Set(targets.map(t => address(t.address ?? t.terminal)))
-  // Killing a parent can also kill its children. Refuse when another task
-  // depends on a target; end task-owned children before their parents.
+  // Killing a parent can also kill its children. Real hc ls rows omit parent, so
+  // inspect every live non-target terminal via hc get before killing any target.
   if (addresses.size) {
     for (const row of queryTerminals().rows) {
-      if (row.state === 'finished' || !addresses.has(row.parent) || addresses.has(row.address)) continue
-      const child = hc(['get', address(row.address), '--json'])
-      if (child.die_with_parent !== false) fail('FOREIGN_CHILD', 'A foreign terminal depends on this task', { terminal: row.address, parent: row.parent })
+      const rowAddr = address(row.address ?? row.terminal)
+      if (row.state === 'finished' || addresses.has(rowAddr)) continue
+      const child = hc(['get', rowAddr, '--json'])
+      if (!addresses.has(child.parent)) continue
+      if (child.die_with_parent !== false) fail('FOREIGN_CHILD', 'A foreign terminal depends on this task', { terminal: rowAddr, parent: child.parent })
     }
   }
   const pending = new Map(targets.map(row => [address(row.address ?? row.terminal), row]))
@@ -566,22 +712,32 @@ function teardown(ctx, o, state) {
     pending.delete(terminal)
     const meta = hc(['get', terminal, '--json'])
     if (meta.labels?.['ulw.slug'] !== slug) continue
+    if (meta.labels?.['ulw.repo'] && meta.labels['ulw.repo'] !== ctx.repoId) continue
     if (meta.state !== 'finished') hc(['kill', terminal, '--json'])
     hc(['rm', terminal, '--json'])
     removedTerminals.push(terminal)
   }
   const keep = Boolean(o['keep-worktrees'])
-  const cleanup = keep ? { worktrees: [], branches: [] } : cleanWorktrees(ctx, o, state)
+  const cleanup = keep ? { worktrees: [], branches: [], removedBranchTips: {} } : cleanWorktrees(ctx, o, state)
   const remaining = inventory(ctx, slug)
-  const remainingTerminals = listTerminals(slug, state).map(t => t.address ?? t.terminal)
+  const remainingTerminals = listTerminals(ctx, slug, state, true).map(t => t.address ?? t.terminal)
   if (remainingTerminals.length || (!keep && (remaining.worktrees.length || remaining.branches.length))) {
     fail('TEARDOWN_INCOMPLETE', 'Task resources remain', { remainingTerminals, ...remaining })
   }
   for (const file of artifacts) fs.rmSync(file, { recursive: true, force: true })
-  fs.rmSync(ctx.stateFile, { force: true })
+  if (keep && remaining.worktrees.length) {
+    for (const record of Object.values(state.lanes)) {
+      delete record.dispatches
+      delete record.activeDispatchId
+    }
+    save(ctx, state)
+  } else {
+    fs.rmSync(ctx.stateFile, { force: true })
+  }
   return {
     slug, removedTerminals, removedWorktrees: cleanup.worktrees, removedBranches: cleanup.branches,
-    remainingTerminals, remainingWorktrees: remaining.worktrees, keptWorktrees: keep ? before.worktrees : [],
+    removedBranchTips: cleanup.removedBranchTips, remainingTerminals, remainingWorktrees: remaining.worktrees,
+    keptWorktrees: keep ? before.worktrees : [],
   }
 }
 
@@ -598,6 +754,7 @@ async function main(args) {
   if (command === 'status') return status(ctx, o, readState(ctx, o.slug))
   if (command === 'worktree diff') return diffWorktree(ctx, o, readState(ctx, o.slug))
   if (command === 'dispatch') return dispatch(ctx, o)
+  if (command === 'repair') return repair(ctx, o)
   return locked(ctx, o.slug, state => {
     if (command === 'worktree create') return createWorktree(ctx, o, state)
     for (const [lane, record] of Object.entries(state.lanes)) {
