@@ -460,8 +460,8 @@ function runInterruptAndSend(terminal, message, { ifStatus, interrupt, force }) 
   let interruptResult = null
   if (interrupt) {
     interruptResult = hc(['interrupt', terminal, '--json'])
-    if (interruptResult.outcome && interruptResult.outcome !== 'stopped') {
-      fail('INTERRUPT_FAILED', 'Interrupt did not stop the active turn (' + interruptResult.outcome + '); inspect before sending', {
+    if (interruptResult?.outcome !== 'stopped') {
+      fail('INTERRUPT_FAILED', 'Interrupt did not confirm stopped (' + String(interruptResult?.outcome ?? 'missing') + '); inspect before sending', {
         terminal, interrupt: interruptResult,
       })
     }
@@ -483,6 +483,21 @@ async function repair(ctx, o) {
     if (!record || !(record.dispatches ?? []).length) fail('NO_LANE', 'No existing dispatches for lane ' + slug + '/' + lane)
     const active = record.dispatches.find(d => d.dispatchId === record.activeDispatchId) ?? record.dispatches.at(-1)
     const terminal = address(o.terminal ?? active.terminal)
+    const laneTerminals = new Set(record.dispatches.map(d => d.terminal).filter(Boolean))
+    if (!laneTerminals.has(terminal)) {
+      fail('FOREIGN_TERMINAL', 'Terminal does not belong to lane ' + slug + '/' + lane + ': ' + terminal, { terminal, activeTerminal: active.terminal })
+    }
+    const meta = hc(['get', terminal, '--json'])
+    const labels = meta.labels ?? {}
+    if (labels['ulw.slug'] !== slug || labels['ulw.lane'] !== lane || (labels['ulw.repo'] && labels['ulw.repo'] !== ctx.repoId)) {
+      fail('FOREIGN_TERMINAL', 'Terminal live labels do not match ' + slug + '/' + lane + ' in this repo: ' + terminal, { terminal, labels })
+    }
+    if (meta.state === 'finished') fail('TERMINAL_FINISHED', 'Terminal has exited; relaunch via dispatch instead: ' + terminal, { terminal })
+    if ((meta.status?.state ?? meta.status) === 'blocked' && !o.force) {
+      fail('TERMINAL_BLOCKED', 'Read the blocked terminal before answering its dialog', {
+        terminal, screen: run(hcBin, ['read', terminal, '--lines', '40']),
+      })
+    }
     const history = record.dispatches
     const dispatchId = 'd' + (history.length + 1)
     const { reportPath, reviewPath, promptPath } = receiptPaths(ctx, slug, lane, dispatchId)
@@ -499,38 +514,41 @@ async function repair(ctx, o) {
     ].join('\n')
     fs.writeFileSync(promptPath, fullMessage + '\n')
     const prevActive = record.activeDispatchId
-    const meta = hc(['get', terminal, '--json'])
-    if (meta.state === 'finished') fail('TERMINAL_FINISHED', 'Terminal has exited; relaunch via dispatch instead: ' + terminal, { terminal })
-    if ((meta.status?.state ?? meta.status) === 'blocked' && !o.force) {
-      fail('TERMINAL_BLOCKED', 'Read the blocked terminal before answering its dialog', {
-        terminal, screen: run(hcBin, ['read', terminal, '--lines', '40']),
-      })
-    }
     let interrupt = null
     if (o.interrupt) {
       interrupt = hc(['interrupt', terminal, '--json'])
-      if (interrupt.outcome && interrupt.outcome !== 'stopped') {
-        fail('INTERRUPT_FAILED', 'Interrupt did not stop the active turn (' + interrupt.outcome + '); state unchanged', {
+      if (interrupt?.outcome !== 'stopped') {
+        fail('INTERRUPT_FAILED', 'Interrupt did not confirm stopped (' + String(interrupt?.outcome ?? 'missing') + '); state unchanged', {
           terminal, interrupt,
         })
       }
     }
-    const priorEntry = history.find(d => d.dispatchId === prevActive)
-    if (priorEntry) priorEntry.phase = 'superseded'
     const entry = {
       dispatchId, name: active.name, cwd: active.cwd, role: active.role, family: active.family,
-      machine: active.machine, terminal, launcherPid: process.pid, phase: 'active',
+      machine: active.machine, terminal, launcherPid: process.pid, phase: 'sending',
       repairedFrom: prevActive, reportPath, reviewPath, promptPath,
     }
     history.push(entry)
-    record.activeDispatchId = dispatchId
+    // Reserve the generation without invalidating the active dispatch until delivery succeeds.
     save(ctx, state)
-    hc(['label', terminal, 'ulw.dispatch=' + dispatchId, '--json'])
     const effectiveIf = o.if ?? (o.interrupt ? 'idle' : undefined)
     const flags = ['--json']
     if (effectiveIf) flags.push('--if', effectiveIf)
     if (o.force) flags.push('--force')
-    const sent = hc(['send', ...flags, '--', terminal, fullMessage])
+    let sent
+    try {
+      sent = hc(['send', ...flags, '--', terminal, fullMessage])
+    } catch (error) {
+      entry.phase = 'send-failed'
+      save(ctx, state)
+      throw error
+    }
+    const priorEntry = history.find(d => d.dispatchId === prevActive)
+    if (priorEntry) priorEntry.phase = 'superseded'
+    entry.phase = 'active'
+    record.activeDispatchId = dispatchId
+    save(ctx, state)
+    hc(['label', terminal, 'ulw.dispatch=' + dispatchId, '--json'])
     return { slug, lane, dispatchId, previousDispatchId: prevActive, terminal, reportPath, reviewPath, promptPath, interrupt, sent }
   })
 }

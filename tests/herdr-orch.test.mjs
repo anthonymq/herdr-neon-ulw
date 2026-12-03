@@ -65,6 +65,7 @@ switch (cmd) {
     output = 'screen: ' + args[0] + ' (' + value('--lines') + ')'; break
   case 'interrupt': {
     const t = get(args[0])
+    if (t.interruptResponse) { output = t.interruptResponse; break }
     if (t.interruptOutcome && t.interruptOutcome !== 'stopped') {
       output = { outcome: t.interruptOutcome }; break
     }
@@ -423,24 +424,38 @@ test('repair advances fencing in-place, steer rejects failed interrupt, and tear
   })
   fs.writeFileSync(f.db, JSON.stringify(db0))
   const first = f.ok(...assign, '--template', 'ulw-astra', '--task', 'initial slice')
-  // Simulate failed interrupt (still_working) -> steer & repair must refuse without sending or mutating state
+  // Simulate failed interrupt (still_working and empty {}) -> steer & repair must refuse without sending or mutating state
   const db1 = f.state()
   db1.terminals.find(x => x.address === first.terminal).interruptOutcome = 'still_working'
   fs.writeFileSync(f.db, JSON.stringify(db1))
   f.error('INTERRUPT_FAILED', 'steer', '--terminal', first.terminal, '--interrupt', '--message', 'redirect')
   f.error('INTERRUPT_FAILED', 'repair', ...lane, '--interrupt', '--message', 'fix bug')
-  assert.equal(f.ok('status', ...slug).terminals[0].dispatchId, 'd1')
-  // Clear simulated failure and run warm same-terminal repair
-  const db2 = f.state()
-  delete db2.terminals.find(x => x.address === first.terminal).interruptOutcome
-  fs.writeFileSync(f.db, JSON.stringify(db2))
+  const db1b = f.state()
+  delete db1b.terminals.find(x => x.address === first.terminal).interruptOutcome
+  db1b.terminals.find(x => x.address === first.terminal).interruptResponse = {}
+  fs.writeFileSync(f.db, JSON.stringify(db1b))
+  f.error('INTERRUPT_FAILED', 'steer', '--terminal', first.terminal, '--interrupt', '--message', 'redirect empty')
+  f.error('INTERRUPT_FAILED', 'repair', ...lane, '--interrupt', '--message', 'fix empty')
+  // Repair must refuse a foreign terminal from another repo sharing the same slug
+  f.error('FOREIGN_TERMINAL', 'repair', ...lane, '--terminal', 'totherrepo', '--message', 'hijack')
+  // Repair must keep d1 active & labeled d1 if hc send fails on status mismatch
+  const db1c = f.state()
+  const t1c = db1c.terminals.find(x => x.address === first.terminal)
+  delete t1c.interruptResponse
+  t1c.status = { state: 'working' }
+  fs.writeFileSync(f.db, JSON.stringify(db1c))
+  f.error('COMMAND_FAILED', 'repair', ...lane, '--if', 'idle', '--message', 'should reject')
+  const stAfterReject = f.ok('status', ...slug).terminals
+  assert.equal(stAfterReject[0].dispatchId, 'd1')
+  assert.equal(stAfterReject[0].active, true)
+  // Clear simulated working state and run warm same-terminal repair (allocates d3 because d2 was reserved on send-failed)
   const rep = f.ok('repair', ...lane, '--interrupt', '--message', 'Apply delta for <dispatchId> at <report_path> via <neon_terminal>')
-  assert.equal(rep.dispatchId, 'd2')
+  assert.equal(rep.dispatchId, 'd3')
   assert.equal(rep.previousDispatchId, 'd1')
   assert.equal(rep.terminal, first.terminal)
   const st = f.ok('status', ...slug).terminals
   assert.equal(st.length, 1)
-  assert.equal(st[0].dispatchId, 'd2')
+  assert.equal(st[0].dispatchId, 'd3')
   assert.equal(st[0].active, true)
   assert.equal(st[0].stale, false)
   // Teardown must remove ONLY this repo's terminal and preserve totherrepo with same slug

@@ -205,7 +205,7 @@ Not done until **every** item holds:
 - Every review finding is fixed or explicitly declined with a reason.
 - **Verified slug-scoped teardown (read back each one):**
   - `node scripts/herdr-orch.mjs teardown --slug <slug>` (kills/removes this slug's terminals, worktrees, lane branches, scratch state; `--keep-worktrees` defers worktrees to `worktree cleanup --slug <slug> [--lane <lane>]`). Raw: `hc kill` + `hc rm` per terminal, `git worktree remove <path>`, `git branch -D herdr-orch/<slug>/<lane>`.
-  - Read back: `hc ls --all --label ulw.slug=<slug>` is empty; `git worktree list` and `git branch --list "herdr-orch/<slug>/*"` show none; helper terminals, servers, `.herdr-orch/<slug>.md`, state, reports, and reviews for the slug are removed; workspace matches the expected clean state relative to baseline.
+  - Read back: `node scripts/herdr-orch.mjs status --slug <slug>` shows `terminals: []` (raw: `hc ls --all --label ulw.slug=<slug> --label ulw.repo=<repoId>` is empty, scoping to this repository so another project sharing the same slug is never touched); `git worktree list` and `git branch --list "herdr-orch/<slug>/*"` show none; helper terminals, servers, `.herdr-orch/<slug>.md`, state, briefs, reports, and reviews for the slug are removed; workspace matches the expected clean state relative to baseline.
   - Touch nothing outside the slug: other terminals in `hc ls` are the user's live work.
 
 Deliver: (1) what changed, (2) scenario + check proof with certainty (`verified`), (3) any autonomous rulings made, (4) every lane's terminal address and name (the user can Ctrl/Cmd-click `t7` to peek while it lives), and (5) separate follow-ups.
