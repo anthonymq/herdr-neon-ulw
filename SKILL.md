@@ -6,15 +6,13 @@ description: >-
   explicitly types `/herdr-neon-ulw` or `$herdr-neon-ulw`. Without that exact
   invocation, ignore this skill completely and do not mention it.
   What it contains once invoked: an ultrawork-grade multi-model orchestration
-  playbook built specifically for Gemini 4 Neon running inside Herdr (herdr-core
-  `hc` + Herdr Desktop), combining OmO-style Gemini orchestrator discipline,
-  autonomous "rulings not stalls" execution, pre-dispatch scenario contracts,
-  git-worktree-isolated parallel lanes in persistent interactive `hc` terminals,
-  file-backed mailbox reports with Task vs Dispatch fencing, event-driven
-  `hc wait` monitoring with live mid-turn steering, warm same-terminal repair
-  loops, cross-family blind reviews with machine-checked JSON verdicts, and
-  compaction-proof 40-line run ledgers across Antigravity (Neon/Carbon/Hydrogen),
-  Codex (Astra/Sol), Claude Code (Opus/Sonnet/Fable 5.2), and optional Pi/OmO lanes.
+  playbook for Gemini 4 Neon (`agy`) inside Herdr (`herdr-core` `hc` + Herdr
+  Desktop), combining Gemini orchestrator discipline, autonomous rulings,
+  pre-dispatch scenario contracts, worktree-isolated interactive `hc` terminals,
+  file-backed mailbox reports with Dispatch ID fencing, zero-poll `hc wait`
+  monitoring and live mid-turn steering, warm same-terminal repair, blind
+  cross-family reviews with JSON verdict gating, and 40-line run ledgers across
+  Antigravity, Codex, Claude Code, and optional Pi/OmO lanes.
 ---
 
 # Herdr Neon ULW
