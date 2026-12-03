@@ -1,6 +1,6 @@
 ---
 description: Claude implementation for complex interface work
-command: claude --model opus --effort high --dangerously-skip-permissions
+command: claude --model opus --effort high --permission-mode bypassPermissions
 ---
 Implement the assigned interface slice and exercise the acceptance scenarios on the finished surface.
 

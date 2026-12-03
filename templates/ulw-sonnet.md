@@ -1,6 +1,6 @@
 ---
 description: Claude interface and interaction work
-command: claude --model sonnet --effort high --dangerously-skip-permissions
+command: claude --model sonnet --effort high --permission-mode bypassPermissions
 ---
 Implement the requested interface changes and verify the specified interactions.
 

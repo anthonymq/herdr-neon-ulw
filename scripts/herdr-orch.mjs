@@ -391,6 +391,13 @@ function prepareDispatch(ctx, o, state, argv, task) {
     '', expandedTask,
   ].join('\n')
   fs.writeFileSync(promptPath, prompt + '\n')
+  // On local launches, send a compact 1-line brief-file pointer over PTY instead of pasting multi-KB
+  // text (avoids Windows ConPTY paste-buffer lag and dropped Enter keys). Remote --on lanes receive
+  // the inline prompt since promptPath lives on the orchestrator machine.
+  const launchMessage = o.on
+    ? prompt
+    : 'Assignment ' + slug + '/' + lane + '/' + dispatchId + ': read and execute your full instructions at ' + promptPath +
+      (parentId ? '. Report back to ' + parentId + ' when done or blocked.' : '. Report back to your parent terminal when done or blocked.')
   const nameArgs = name.startsWith('-') ? ['--name=' + name] : ['--name', name]
   const args = ['run', '--bg', '--json', ...nameArgs]
   if (cwd) args.push('--cwd', cwd)
@@ -399,19 +406,19 @@ function prepareDispatch(ctx, o, state, argv, task) {
   for (const [k, v] of Object.entries({ slug, lane, role, dispatch: dispatchId, family, repo: ctx.repoId })) {
     args.push('--label', 'ulw.' + k + '=' + v)
   }
-  const entry = { dispatchId, name, cwd, role, family, machine: o.on, launcherPid: process.pid, phase: 'launching', reportPath, reviewPath, promptPath }
+  const entry = { dispatchId, name, cwd, role, family, machine: o.on, launcherPid: process.pid, phase: 'launching', reportPath, reviewPath, promptPath, launchMessage }
   history.push(entry)
   // Reserve before spawning. Even an ambiguous launch or process failure must
   // not reuse a generation already printed on a live terminal.
   save(ctx, state)
-  return { args: [...args, ...argv, prompt], dispatchId }
+  return { args: [...args, ...argv, launchMessage], dispatchId, launchMessage, promptPath }
 }
 
 async function dispatch(ctx, o) {
   const { slug, lane } = o
   const argv = commandArgv(o)
   const task = readInput(o, 'task', 'brief-file')
-  const { args, dispatchId } = await locked(ctx, slug, state => prepareDispatch(ctx, o, state, argv, task))
+  const { args, dispatchId, launchMessage, promptPath } = await locked(ctx, slug, state => prepareDispatch(ctx, o, state, argv, task))
   // Readiness can take a minute. Other lanes must be able to reserve and
   // launch while this agent boots. Fence completions by generation order.
   let result, terminal
@@ -426,15 +433,34 @@ async function dispatch(ctx, o) {
     throw error
   }
   const firstMessageSent = result.first_message?.sent ?? (o.template ? false : null)
+  let firstMessageStarted = result.first_message?.started ?? (o.template ? null : null)
   const firstMessageReason = result.first_message?.reason ?? (o.template
     ? (firstMessageSent ? null : 'No first_message receipt from hc') : 'Task supplied as a program argument')
-  const { name, cwd, reportPath, reviewPath, promptPath } = await locked(ctx, slug, state => {
+  let autoSubmittedDraft = false
+  // Guard against Windows ConPTY paste-burst dropping Enter: if sent===true but started===false,
+  // inspect live state/screen and press Enter ONCE if an unsubmitted draft sits in an idle prompt.
+  if (firstMessageSent === true && firstMessageStarted === false) {
+    const live = optional(() => hc(['get', terminal, '--json']))
+    const liveState = live?.status?.state ?? live?.status
+    if (live?.state === 'live' && liveState === 'idle' && (live?.turn ?? 0) === 0) {
+      const screen = optional(() => run(hcBin, ['read', terminal, '--lines', '15'])) ?? ''
+      if (screen.includes(promptPath) || screen.includes('[Pasted Content') || screen.includes(slug + '/' + lane + '/' + dispatchId)) {
+        if (optional(() => hc(['keys', terminal, 'enter', '--json']))) {
+          autoSubmittedDraft = true
+          const after = optional(() => hc(['get', terminal, '--json']))
+          const afterState = after?.status?.state ?? after?.status
+          if (afterState === 'working' || (after?.turn ?? 0) > 0) firstMessageStarted = true
+        }
+      }
+    }
+  }
+  const { name, cwd, reportPath, reviewPath } = await locked(ctx, slug, state => {
     const record = state.lanes[lane]
     const history = record.dispatches
     const index = history.findIndex(item => item.dispatchId === dispatchId)
     const previous = history.findIndex(item => item.dispatchId === record.activeDispatchId)
     const entry = history[index]
-    Object.assign(entry, { terminal, firstMessageSent, firstMessageReason, phase: 'superseded' })
+    Object.assign(entry, { terminal, firstMessageSent, firstMessageStarted, firstMessageReason, autoSubmittedDraft, phase: 'superseded' })
     if (index > previous) {
       if (previous >= 0) history[previous].phase = 'superseded'
       entry.phase = 'active'
@@ -443,9 +469,14 @@ async function dispatch(ctx, o) {
     save(ctx, state)
     return entry
   })
-  const receipt = { slug, lane, dispatchId, terminal, name, cwd, firstMessageSent, firstMessageReason, reportPath, reviewPath, promptPath }
+  const receipt = {
+    slug, lane, dispatchId, terminal, name, cwd, firstMessageSent, firstMessageStarted,
+    firstMessageReason, autoSubmittedDraft, reportPath, reviewPath, promptPath, launchMessage,
+  }
   if (firstMessageSent === false) {
-    receipt.nextAction = 'Inspect hc read ' + terminal + ', resolve the startup/trust dialog with hc keys ' + terminal + ' if appropriate, then resend via steer --terminal ' + terminal + ' --message-file ' + promptPath + '.'
+    receipt.nextAction = 'Inspect hc read ' + terminal + ', resolve the startup/trust dialog with hc keys ' + terminal + ' down enter if appropriate, then send the compact launch pointer via hc send ' + terminal + ' ' + JSON.stringify(launchMessage) + ' (full brief is saved at ' + promptPath + ').'
+  } else if (firstMessageSent === true && firstMessageStarted === false) {
+    receipt.nextAction = 'First message was pasted but the turn did not start. Inspect hc read ' + terminal + ' --lines 20: if text is sitting unsubmitted in the input box, run hc keys ' + terminal + ' enter (do NOT resend the whole prompt).'
   }
   return receipt
 }
@@ -514,6 +545,10 @@ async function repair(ctx, o) {
       '', expanded,
     ].join('\n')
     fs.writeFileSync(promptPath, fullMessage + '\n')
+    const repairWireMessage = (!active.machine && fullMessage.length > 500)
+      ? 'Repair assignment ' + slug + '/' + lane + '/' + dispatchId + ': read and execute your updated instructions at ' + promptPath +
+        (parentId ? '. Report back to ' + parentId + ' when done or blocked.' : '. Report back to your parent terminal when done or blocked.')
+      : fullMessage
     const prevActive = record.activeDispatchId
     let interrupt = null
     if (o.interrupt) {
@@ -538,7 +573,7 @@ async function repair(ctx, o) {
     if (o.force) flags.push('--force')
     let sent
     try {
-      sent = hc(['send', ...flags, '--', terminal, fullMessage])
+      sent = hc(['send', ...flags, '--', terminal, repairWireMessage])
     } catch (error) {
       entry.phase = 'send-failed'
       save(ctx, state)

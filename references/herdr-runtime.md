@@ -104,17 +104,23 @@ Errors are `{error: {kind, message, hint}}` on stderr.
 
 ---
 
-## 5. `first_message.sent` Recovery Playbook
+## 5. `first_message.sent` & Unsubmitted-Draft Recovery Playbook
 
-Every `hc run` with a task returns `first_message: {sent, reason, started, turn}`. `hc get <t>` keeps an unsent
-first message even across core restarts.
+Every `hc run` with a template task returns `first_message: {sent, reason, started, turn}`. `hc get <t>` keeps an
+unsent first message even across core restarts.
 
 1. `sent: true, started: true` → dispatched; record terminal ID in state + ledger.
-2. `sent: true, started: false|null` → it may still be booting. One `hc wait <t> --timeout 60`, then `hc get`.
+2. `sent: true, started: false|null` → run `hc get <t> --json` and `hc read <t> --lines 20`:
+   - If the screen shows text sitting unsubmitted in the input box (`[Pasted Content ...]` or your pointer) while
+     `status.state === "idle"` and `turn === 0`, press **`hc keys <t> enter`** once (do NOT re-paste the prompt!).
+     `herdr-orch.mjs dispatch` performs this single Enter nudge automatically when `started === false`.
+   - Otherwise wait briefly (`hc wait <t> --timeout 60`), then `hc get`.
 3. `sent: false` → the task was **not** delivered:
-   1. `hc read <t> --lines 60` — find the blocker (trust-folder dialog, login, model picker, update prompt).
-   2. Resolve readiness only: e.g. `hc keys <t> down enter` for a trust dialog. Auth/login → stop, ask the user.
-   3. `hc send <t> --if idle "<task>"` (or re-send the brief file path) and confirm `started`.
+   1. `hc read <t> --lines 60` — find the blocker (fresh-worktree `trust this folder` dialog, login, model picker).
+   2. Resolve startup readiness only: e.g. `hc keys <t> down enter` for a fresh worktree trust dialog created by this
+      run (Claude with `--permission-mode bypassPermissions` reports OSC 7501 `blocked: trust this folder` within
+      ~3 s instead of hanging 60 s on the silent Bypass warning). Auth/login → stop, ask the user.
+   3. Send the compact 1-line `launchMessage` pointer via `hc send <t> --if idle "<launchMessage>"` and confirm `started`.
 4. **Never blindly resend.** A failed send may still have arrived: read first, then decide.
 
 ---
@@ -191,8 +197,8 @@ Always interactive: **never** `claude -p`, `codex exec`, `agy -p`, or `pi -p`.
 | Astra xhigh | same with `model_reasoning_effort=xhigh` | `ulw-astra-xhigh` | same |
 | Astra review | `codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=xhigh -c service_tier=fast -s read-only -a never` | `ulw-astra-review` | fresh terminal |
 | Sol | `codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=medium -c service_tier=fast --dangerously-bypass-approvals-and-sandbox` | `ulw-sol` | same |
-| Opus 5.5 | `claude --model opus --effort high --dangerously-skip-permissions` | `ulw-opus` | `claude -r <id>` / `claude -c` |
-| Sonnet 5.5 | `claude --model sonnet --effort high --dangerously-skip-permissions` | `ulw-sonnet` | same |
+| Opus 5.5 | `claude --model opus --effort high --permission-mode bypassPermissions` | `ulw-opus` | `claude -r <id>` / `claude -c` |
+| Sonnet 5.5 | `claude --model sonnet --effort high --permission-mode bypassPermissions` | `ulw-sonnet` | same |
 | Fable 5.2 | `claude --model fable --effort high --permission-mode plan` | `ulw-fable` | same |
 | Pi / OmO (opt-in) | `pi --provider <provider> --model <model> --thinking high` | — | per Pi CLI |
 

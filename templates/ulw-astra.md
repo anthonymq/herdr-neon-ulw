@@ -1,6 +1,7 @@
 ---
 description: Codex implementation for a scoped engineering task
 command: codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high -c service_tier=fast --dangerously-bypass-approvals-and-sandbox
+paste_gap_ms: 500
 ---
 Implement the assigned slice. Exercise the acceptance scenarios after your final edit.
 

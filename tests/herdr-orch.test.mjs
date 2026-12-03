@@ -34,15 +34,20 @@ switch (cmd) {
     const labels = Object.fromEntries(args.flatMap((arg, i) => arg === '--label' ? [args[i+1].split('=')] : []))
     const id = 't' + state.next++
     const address = args.includes('--on') ? value('--on') + '/' + id : id
-    const blocked = args.at(-1).includes('TRUST_DIALOG')
+    const promptMatch = args.at(-1).match(/at (.+?\.prompt\.md)/)
+    const promptBody = (promptMatch && fs.existsSync(promptMatch[1])) ? fs.readFileSync(promptMatch[1], 'utf8') : args.at(-1)
+    const blocked = promptBody.includes('TRUST_DIALOG')
+    const unsubmitted = promptBody.includes('UNSUBMITTED_DRAFT')
+    const failSpawn = promptBody.includes('FAIL_AFTER_SPAWN')
     const cwd = args.includes('--cwd') ? value('--cwd') : null
-    const terminal = { address, name: value('--name'), labels, cwd, state: 'live',
+    const terminal = { address, name: value('--name'), labels, cwd, state: 'live', turn: 0,
       status: { state: blocked ? 'blocked' : 'idle' }, foreground: { cwd },
-      first_message: blocked ? { sent: false, reason: 'startup_timeout' } : null }
+      draftScreen: unsubmitted ? '> [Pasted Content 14621 chars] ' + args.at(-1) : null,
+      first_message: blocked ? { sent: false, reason: 'startup_timeout' } : (unsubmitted ? { sent: true, started: false } : null) }
     state.terminals.push(terminal)
-    if (args.at(-1).includes('FAIL_AFTER_SPAWN')) { fs.writeFileSync(db, JSON.stringify(state)); process.exit(1) }
+    if (failSpawn) { fs.writeFileSync(db, JSON.stringify(state)); process.exit(1) }
     output = { ...terminal, first_message: args.at(-2).startsWith('ulw-')
-      ? terminal.first_message || { sent: true } : null }; break
+      ? terminal.first_message || { sent: true, started: true } : null }; break
   }
   case 'ls':
     if (!args.includes('--all')) throw Error('missing list scope')
@@ -52,6 +57,14 @@ switch (cmd) {
       hidden_finished: 0, machines: state.machines ?? [] }; break
   case 'get':
     output = get(args[0]); break
+  case 'keys': {
+    const t = get(args[0])
+    if (args.includes('enter') && t.draftScreen) {
+      t.status = { state: 'working' }
+      t.draftScreen = null
+    }
+    output = { ok: true }; break
+  }
   case 'label': {
     const t = get(args[0])
     for (const pair of args.slice(1).filter(a => a.includes('='))) {
@@ -60,9 +73,11 @@ switch (cmd) {
     }
     output = { labels: t.labels }; break
   }
-  case 'read':
-    if (!get(args[0]) || !args.includes('--lines')) throw Error('bad read')
-    output = 'screen: ' + args[0] + ' (' + value('--lines') + ')'; break
+  case 'read': {
+    const t = get(args[0])
+    if (!t || !args.includes('--lines')) throw Error('bad read')
+    output = t.draftScreen || ('screen: ' + args[0] + ' (' + value('--lines') + ')'); break
+  }
   case 'interrupt': {
     const t = get(args[0])
     if (t.interruptResponse) { output = t.interruptResponse; break }
@@ -216,12 +231,17 @@ test('dispatch fences generations, forwards paths and argv literally, and report
   const a = f.ok(...assign, '--template', 'ulw-astra', '--brief-file', brief, '--no-notify')
   assert.equal(a.dispatchId, 'd1')
   assert.equal(a.firstMessageSent, true)
+  assert.equal(a.firstMessageStarted, true)
   assert.equal(a.cwd, w.worktreePath)
   const run = f.state().calls.at(-1)
   assert.equal(run.at(-2), 'ulw-astra')
-  assert.ok(run.at(-1).includes('Fix "A & B"; $(literal)'))
-  assert.ok(run.at(-1).includes('hc send tparent with d1 at ' + a.reportPath + ' and ' + a.reviewPath + '.'))
-  assert.ok(!run.at(-1).includes('<neon_terminal>'))
+  // Local launch sends compact 1-line brief-file pointer over PTY (not multi-line inline brief)
+  assert.ok(!run.at(-1).includes('\n'))
+  assert.ok(run.at(-1).includes(a.promptPath))
+  const savedPrompt = fs.readFileSync(a.promptPath, 'utf8')
+  assert.ok(savedPrompt.includes('Fix "A & B"; $(literal)'))
+  assert.ok(savedPrompt.includes('hc send tparent with d1 at ' + a.reportPath + ' and ' + a.reviewPath + '.'))
+  assert.ok(!savedPrompt.includes('<neon_terminal>'))
   assert.ok(run.includes('--no-notify'))
   for (const pair of ['slug=widgets','lane=core','role=implement','dispatch=d1','family=codex']) assert.ok(run.includes('ulw.' + pair))
   fs.writeFileSync(a.reportPath, 'first evidence')
@@ -229,23 +249,28 @@ test('dispatch fences generations, forwards paths and argv literally, and report
   assert.equal(b.firstMessageSent, false)
   assert.equal(b.firstMessageReason, 'startup_timeout')
   assert.equal(fs.existsSync(b.promptPath), true)
-  for (const cmd of ['hc read', 'hc keys', 'steer --terminal']) assert.ok(b.nextAction.includes(cmd + ' ' + b.terminal))
+  for (const cmd of ['hc read', 'hc keys', 'hc send']) assert.ok(b.nextAction.includes(cmd + ' ' + b.terminal))
   assert.ok(b.nextAction.includes(b.promptPath))
+  // Unsubmitted draft (sent:true, started:false on idle screen) auto-nudges Enter once and flips started:true
+  const draft = f.ok(...assign, '--template', 'ulw-astra', '--task', 'UNSUBMITTED_DRAFT')
+  assert.equal(draft.firstMessageSent, true)
+  assert.equal(draft.autoSubmittedDraft, true)
+  assert.equal(draft.firstMessageStarted, true)
   fs.writeFileSync(b.reviewPath, '{}')
   const st = f.ok('status', ...slug).terminals
   assert.deepEqual(st.map(x => [x.dispatchId, x.active, x.stale, x.reportExists, x.reviewExists]),
-    [['d1', false, true, true, false], ['d2', true, false, false, true]])
+    [['d1', false, true, true, false], ['d2', false, true, false, true], ['d3', true, false, false, false]])
   assert.equal(st[1].status.state, 'blocked')
   const c = f.ok(...assign, '--cmd', '["codex","--no-daemon"]', '--task', task, '--on', 'builder', '--worktree', '/remote/work here')
   assert.equal(c.cwd, '/remote/work here')
   assert.equal(c.firstMessageSent, null)
-  assert.equal(c.terminal, 'builder/t3')
+  assert.equal(c.terminal, 'builder/t4')
   assert.deepEqual(f.state().calls.at(-1).slice(-3, -1), ['codex', '--no-daemon'])
   const dRemoteNoCwd = f.ok(...assign, '--cmd', '["codex","--no-daemon"]', '--task', 'remote default home', '--on', 'builder')
   assert.equal(dRemoteNoCwd.cwd, null)
   assert.ok(!f.state().calls.at(-1).includes('--cwd'))
   const disk = JSON.parse(fs.readFileSync(path.join(f.repo, '.herdr-orch/state/widgets.json'), 'utf8'))
-  assert.deepEqual(disk.lanes.core.dispatches.map(e => e.phase), ['superseded','superseded','superseded','active'])
+  assert.deepEqual(disk.lanes.core.dispatches.map(e => e.phase), ['superseded','superseded','superseded','superseded','active'])
 })
 
 test('inspect and steer preserve screen evidence, refuse blocked terminals, and order intentional overrides', t => {
@@ -306,8 +331,8 @@ test('install-templates validates and installs the nine agent commands with defa
     'astra-xhigh': 'codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=xhigh -c service_tier=fast --dangerously-bypass-approvals-and-sandbox',
     'astra-review': 'codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=xhigh -c service_tier=fast -s read-only -a never',
     sol: 'codex --no-daemon -m gpt-6.2-sol -c model_reasoning_effort=medium -c service_tier=fast --dangerously-bypass-approvals-and-sandbox',
-    sonnet: 'claude --model sonnet --effort high --dangerously-skip-permissions',
-    opus: 'claude --model opus --effort high --dangerously-skip-permissions',
+    sonnet: 'claude --model sonnet --effort high --permission-mode bypassPermissions',
+    opus: 'claude --model opus --effort high --permission-mode bypassPermissions',
     fable: 'claude --model fable --effort high --permission-mode plan',
     'neon-review': 'agy --model gemini-4-neon-xhigh --mode plan',
     hydrogen: 'agy --model gemini-4-hydrogen-medium --dangerously-skip-permissions',
@@ -317,6 +342,7 @@ test('install-templates validates and installs the nine agent commands with defa
     const lines = fs.readFileSync(path.join(dest, 'ulw-' + key + '.md'), 'utf8').split(/\r?\n/)
     assert.equal(lines[0], '---')
     assert.ok(lines.includes('command: ' + cmd))
+    if (cmd.startsWith('codex ')) assert.ok(lines.includes('paste_gap_ms: 500'))
     assert.ok(!lines.some(line => line.startsWith('ready:')))
   }
   const file = path.join(dest, installed[0])
