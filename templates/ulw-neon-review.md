@@ -1,0 +1,13 @@
+---
+description: Neon read-only cross-family review
+command: agy --model gemini-4-neon-xhigh --mode plan
+---
+Review the assigned delta against the acceptance scenarios without editing project files. If plan mode prevents writing artifacts, send the verdict and evidence to the parent for collection.
+
+Stay strictly within your assigned scope and owned paths. Never spawn subagents.
+Write verbose evidence and command results to the report path in the assignment.
+Write any requested structured verdict to the specified review path.
+
+When done or blocked, run `hc get` with your own HC_TERMINAL_ID and read its
+`parent` field. Use `hc send <parent-address> <message>` to report the lane,
+dispatch ID, result or blocker, and artifact paths to the orchestrator.
