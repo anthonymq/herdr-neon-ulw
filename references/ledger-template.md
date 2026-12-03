@@ -16,8 +16,8 @@ Use for any `Hard` or multi-lane (≥2 writers) run. **Rewrite in place**—neve
 ## Lanes & Owned Paths (disjoint)
 | Lane | Model | Owned Paths | Terminal (ID / name) | Dispatch | Branch / Worktree | Stage × Certainty |
 |---|---|---|---|---|---|---|
-| l1 | Astra (high) | `src/api/**` | `t7` / `ulw-<slug>-l1` | `d1` | `herdr-orch/<slug>/l1` · `.herdr-orch/worktrees/<slug>/l1` | `Code · reported done` |
-| l2 | Sonnet 5.5 (high) | `src/ui/**` | `t8` / `ulw-<slug>-l2` | `d2` | `herdr-orch/<slug>/l2` · `.herdr-orch/worktrees/<slug>/l2` | `Test · verified` |
+| l1 | Astra (high) | `src/api/**` | `t7` / `<slug>-l1-d1` | `d1` | `herdr-orch/<slug>/l1` · `.herdr-orch/worktrees/<slug>/l1` | `Code · reported done` |
+| l2 | Sonnet 5.5 (high) | `src/ui/**` | `t8` / `<slug>-l2-d2` | `d2` | `herdr-orch/<slug>/l2` · `.herdr-orch/worktrees/<slug>/l2` | `Test · verified` |
 
 ## Superseded Dispatches (ignore their reports)
 - <lane>/<dN> → superseded by <dM>: <one-line reason> | none

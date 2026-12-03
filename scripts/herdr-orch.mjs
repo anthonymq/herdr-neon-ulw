@@ -333,14 +333,23 @@ function prepareDispatch(ctx, o, state, argv, task) {
   const cwd = o.on && o.worktree ? o.worktree : path.resolve(o.worktree ?? record.worktreePath ?? o.cwd ?? ctx.root)
   const { reportPath, reviewPath } = receiptPaths(ctx, slug, lane, dispatchId)
   for (const file of [reportPath, reviewPath]) fs.mkdirSync(path.dirname(file), { recursive: true })
+  const parentId = process.env.HC_TERMINAL_ID || null
+  let expandedTask = task
+    .replaceAll('<dispatchId>', dispatchId)
+    .replaceAll('<report_path>', reportPath)
+    .replaceAll('<verdict_path>', reviewPath)
+  if (parentId) expandedTask = expandedTask.replaceAll('<neon_terminal>', parentId)
+  const reportTarget = parentId
+    ? 'hc send ' + parentId + ' "[' + lane + '/' + dispatchId + '] DONE|BLOCKED: <summary>; report: ' + reportPath + '"'
+    : 'hc get on your own HC_TERMINAL_ID to read its parent field, then hc send <parent-address>'
   const prompt = [
     'Assignment ' + slug + '/' + lane + '/' + dispatchId + ' (' + role + ', ' + family + ').',
     'Work strictly within the assigned scope and owned paths. Never spawn subagents.',
     'Write detailed evidence to ' + reportPath + '.',
     'If assigned a structured review, write the verdict to ' + reviewPath + '.',
     ...(o.on ? ['These artifact paths are on the orchestrator machine. Use the shared filesystem or hc file write on the parent machine.'] : []),
-    'When finished or blocked, use hc get on your own terminal ID and hc send to its parent address. Include the assignment ID and artifact path.',
-    '', task,
+    'When finished or blocked, report back via ' + reportTarget + '. Include the assignment ID and artifact path.',
+    '', expandedTask,
   ].join('\n')
   const nameArgs = name.startsWith('-') ? ['--name=' + name] : ['--name', name]
   const args = ['run', '--bg', '--json', ...nameArgs, '--cwd', cwd]
@@ -494,8 +503,8 @@ function validateReview(o) {
     }
   }
   check(Array.isArray(review.followUps) && review.followUps.every(item => typeof item === 'string'), 'followUps')
-  if (review.verdict === 'APPROVE' && (review.blocking.length || review.scenarios.some(s => s.status === 'FAIL'))) {
-    fail('INCONSISTENT_APPROVE', 'APPROVE requires zero blockers and zero failed scenarios')
+  if (review.verdict === 'APPROVE' && (review.blocking.length || review.scenarios.some(s => s.status !== 'PASS'))) {
+    fail('INCONSISTENT_APPROVE', 'APPROVE requires zero blockers and every scenario PASS (no FAIL or UNVERIFIED)')
   }
   return { verdict: review.verdict, review }
 }

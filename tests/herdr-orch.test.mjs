@@ -192,7 +192,7 @@ test('dispatch fences generations, forwards paths and argv literally, and report
   const w = f.ok('worktree', 'create', ...lane)
   f.error('CODEX_DAEMON', ...assign, '--cmd', '["codex","--","--no-daemon"]', '--task', 'bad')
   f.error('CODEX_DAEMON', ...assign, '--cmd', '["codex","-m","any"]', '--task', 'bad')
-  const task = 'Fix "A & B"; $(literal)\nSecond line.'
+  const task = 'Fix "A & B"; $(literal)\nReport via hc send <neon_terminal> with <dispatchId> at <report_path> and <verdict_path>.'
   const brief = path.join(f.tmp, 'brief with spaces')
   fs.writeFileSync(brief, task)
   const a = f.ok(...assign, '--template', 'ulw-astra', '--brief-file', brief, '--no-notify')
@@ -201,8 +201,9 @@ test('dispatch fences generations, forwards paths and argv literally, and report
   assert.equal(a.cwd, w.worktreePath)
   const run = f.state().calls.at(-1)
   assert.equal(run.at(-2), 'ulw-astra')
-  assert.ok(run.at(-1).endsWith(task))
-  assert.ok(run.at(-1).includes(a.reportPath))
+  assert.ok(run.at(-1).includes('Fix "A & B"; $(literal)'))
+  assert.ok(run.at(-1).includes('hc send tparent with d1 at ' + a.reportPath + ' and ' + a.reviewPath + '.'))
+  assert.ok(!run.at(-1).includes('<neon_terminal>'))
   assert.ok(run.includes('--no-notify'))
   for (const pair of ['slug=widgets','lane=core','role=implement','dispatch=d1','family=codex']) assert.ok(run.includes('ulw.' + pair))
   fs.writeFileSync(a.reportPath, 'first evidence')
@@ -256,6 +257,7 @@ test('validate-review rejects malformed, extra, mistyped and inconsistent verdic
   for (const [patch, code] of [
     [{ blocking: [blocker] }, 'INCONSISTENT_APPROVE'],
     [{ scenarios: [{ ...scenario, status: 'FAIL' }] }, 'INCONSISTENT_APPROVE'],
+    [{ scenarios: [{ ...scenario, status: 'UNVERIFIED' }] }, 'INCONSISTENT_APPROVE'],
     [{ scenarios: [{ ...scenario, extra: true }] }, 'INVALID_REVIEW'],
     [{ followUps: [42] }, 'INVALID_REVIEW'], [{ extra: true }, 'INVALID_REVIEW'],
     [{ blocking: [{}] }, 'INVALID_REVIEW'], [{ nonBlocking: [{ location: 5, reason: 'x' }] }, 'INVALID_REVIEW'],

@@ -193,9 +193,10 @@ Always interactive: **never** `claude -p`, `codex exec`, `agy -p`, or `pi -p`.
 - **Codex must run with `--no-daemon`** (templates included), or its commands execute outside hc.
 - Drop `-c service_tier=fast` to save quota. Avoid `ultra` effort unless the user asks.
 - Read-only review: Claude `--permission-mode plan`; Antigravity `--mode plan`; Codex `-s read-only`.
-- Templates: Markdown files with frontmatter `name`, `description`, `command`; the body plus your task form the
-  first message. Install: `node scripts/herdr-orch.mjs install-templates [--dest <dir>] [--force]` into
-  `~/.config/herdr-core/templates` (Windows: `%APPDATA%\herdr-core\templates`). Verify with `hc templates --json`.
+- Templates: Markdown files with a line-based header (`description`, `command`, optional `submit`, `stop`,
+  `paste_gap_ms`; filename without `.md` is the template name — no YAML quotes or multiline values); the body plus
+  your task form the first message. Install: `node scripts/herdr-orch.mjs install-templates [--dest <dir>] [--force]`
+  into `~/.config/herdr-core/templates` (Windows: `%APPDATA%\herdr-core\templates`). Verify with `hc templates --json`.
 - In-session escalation: Claude and Codex accept `/model` to switch model without losing context; `/clear`
   (Claude) or `/new` (Codex) resets polluted context in the same terminal.
 
@@ -232,17 +233,17 @@ Confirm exact flags with `herdr --help` / `herdr <cmd> --help` before first use.
 
 | Modern `hc` | Legacy herdr v1 | Notes |
 |---|---|---|
-| `hc run --bg --name n --cwd d <cmd>` | `herdr pane split --no-focus` then `herdr agent start <cmd>` in that pane | `--no-focus` keeps the user's focus |
-| `hc run ... <cmd> "<task>"` | `herdr agent start <cmd>` then `herdr agent prompt <pane> "<task>"` | Verify by reading; no `first_message` |
-| `hc send <t> "<text>"` | `herdr agent prompt <pane> "<text>"` | No draft protection: read first |
-| `hc keys <t> esc` | `herdr send-keys <pane> Escape` | |
-| `hc interrupt <t>` | `herdr send-keys <pane> Escape` (agents) / `C-c` (programs) | Read back to confirm the stop |
-| `hc wait <t>` | `herdr agent wait <pane>` | One per tool call; same zero-poll rule |
-| `hc wait --children any` | `herdr agent wait` on each pane, one call at a time | No push messages: workers write report files |
-| `hc read <t> --lines N` | `herdr agent read <pane>` | |
-| `git worktree add` (helper) | `herdr worktree create <branch>` | `herdr worktree remove <branch>` at teardown |
-| `hc kill` + `hc rm` | close the pane Neon created | Never close user panes |
-| `hc send $HC_TERMINAL_ID` (worker report) | report file only; Neon reads it after `agent wait` | Brief must say: no `hc` CLI available |
+| `hc run --bg --name n --cwd d <cmd>` | `herdr pane split --current --direction right --cwd "$PWD" --no-focus` then `herdr agent start <name> --kind <kind> --pane <pane-id> [-- <args...>]` | `--no-focus` keeps the user's focus; pass native flags only after `--` |
+| `hc run ... <cmd> "<task>"` | `herdr agent start <name> --kind <kind> --pane <pane-id>` then `herdr agent prompt <name> "<task>"` | Inspect on `agent_not_ready`; no `first_message` receipt |
+| `hc send <t> "<text>"` | `herdr agent prompt <name> "<text>"` | Refuses `blocked` with `agent_blocked`; no human `draft_wait` |
+| `hc keys <t> esc` | `herdr agent send-keys <name> esc` | Logical keys: `esc`, `ctrl+c`, `enter`, `up`, `down` |
+| `hc interrupt <t>` | `herdr agent send-keys <name> esc` (agents) / `ctrl+c` (programs) | Read back to confirm the stop |
+| `hc wait <t>` | `herdr agent wait <name>` | One per tool call; same zero-poll rule |
+| `hc wait --children any` | `herdr agent wait <name>` on each lane, one call at a time | No push messages: workers write report files |
+| `hc read <t> --lines N` | `herdr agent read <name> --source recent-unwrapped --lines 120` | Unwraps soft-wrapped terminal output |
+| `git worktree add` (helper) | `herdr worktree create --branch <name> [--base <ref>] --no-focus` | `herdr worktree remove --workspace <id>` at teardown |
+| `hc kill` + `hc rm` | `herdr pane close <pane-id>` (only panes Neon created) | Never close user panes or run `workspace close --group` unasked |
+| `hc send <neon_terminal>` (worker report) | report file only; Neon reads it after `agent wait` | Brief must say: no `hc` CLI available |
 
 Legacy runs keep every other rule: scenario contract, ledger, Task vs Dispatch fencing in the state file,
 cross-family review, JSON verdict validation, verified teardown.

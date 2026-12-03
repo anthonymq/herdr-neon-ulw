@@ -116,7 +116,7 @@ Before dispatching any writer on a non-trivial task:
    - **Edge / failure path** (boundary, malformed input, concurrency — when risky)
    - **Adjacent-surface check** (when multi-surface)
    Name the real user-facing surface and command/artifact that proves each scenario.
-3. **Slug:** short, lowercase `[a-z0-9-]`, ≤ 16 chars, so terminal names `ulw-<slug>-<lane>` stay within hc's 32-char limit.
+3. **Slug:** short, lowercase `[a-z0-9-]`, ≤ 16 chars, so default terminal names `<slug>-<lane>-<dispatchId>` stay readable within hc's 32-char limit (`herdr-orch.mjs` auto-hashes longer names to avoid live-name collisions across dispatches).
 4. **40-Line Rewritten-In-Place Run Ledger** (mandatory for `Hard` or ≥2-lane runs):
    - Create git-ignored `.herdr-orch/<slug>.md` from [references/ledger-template.md](references/ledger-template.md), **rewritten in place** (never append-only), **≤40 lines**. Ensure `.herdr-orch/` is ignored (`.git/info/exclude` if the repo's `.gitignore` lacks it).
    - Tracks: goal, base SHA, baseline, exclusive owned-paths table, every lane's terminal ID/name, active dispatch ID, branch/worktree, `Stage × Certainty` tag, superseded dispatches, rulings, reviews, latest steering, blockers.
@@ -125,8 +125,8 @@ Before dispatching any writer on a non-trivial task:
 ## 4. Dispatch & Herdr Harness Realities
 
 ### Primitive selection (CLI + skill reliability)
-- **Preferred:** `node scripts/herdr-orch.mjs dispatch --slug <slug> --lane <lane> --role <role> --family <family> (--template <name> | --cmd <json-argv>) (--brief-file <path> | --task <text>) [--worktree <path>] [--cwd <dir>] [--on <machine>]`. It allocates the next dispatch ID in `.herdr-orch/state/<slug>.json`, applies labels, launches `hc run --bg`, and verifies `first_message.sent`.
-- **Raw hc is first-class** (helper missing or failing): `hc run --bg --json --name ulw-<slug>-<lane> --cwd <dir> --label ulw.slug=<slug> --label ulw.lane=<lane> --label ulw.role=<role> --label ulw.dispatch=<dN> --label ulw.family=<family> <template|cmd> "<brief>"`, then record the dispatch in the state file yourself.
+- **Preferred:** `node scripts/herdr-orch.mjs dispatch --slug <slug> --lane <lane> --role <role> --family <family> (--template <name> | --cmd <json-argv>) (--brief-file <path> | --task <text>) [--worktree <path>] [--cwd <dir>] [--on <machine>]`. It allocates the next dispatch ID in `.herdr-orch/state/<slug>.json`, expands `<neon_terminal>`, `<dispatchId>`, `<report_path>`, and `<verdict_path>` in the brief, applies labels, launches `hc run --bg` with a collision-free `<slug>-<lane>-<dispatchId>` name, and verifies `first_message.sent`.
+- **Raw hc is first-class** (helper missing or failing): `hc run --bg --json --name <slug>-<lane>-<dN> --cwd <dir> --label ulw.slug=<slug> --label ulw.lane=<lane> --label ulw.role=<role> --label ulw.dispatch=<dN> --label ulw.family=<family> <template|cmd> "<brief>"`, then record the dispatch in the state file yourself.
 - **Always** put the brief in the launch (never `hc send` to a booting agent) and **always** check `first_message.sent` in the JSON. `false` → `hc read <t>`, resolve the startup/trust dialog (e.g. `hc keys <t> down enter`), then `hc send`. Never blindly resend before reading (herdr-runtime.md §5).
 - Fill every brief from [references/briefs.md](references/briefs.md), with `<neon_terminal>` expanded to your own `$HC_TERMINAL_ID`.
 
