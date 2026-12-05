@@ -58,6 +58,7 @@ hc run --bg --keep --outlive-parent --name neon --cwd <repo> agy --model gemini-
 | List terminals | `hc ls [--all] [--label ulw.slug=<slug>] [--table] [--json]` |
 | One terminal | `hc get <t> --json` → `state`, `status` (OSC 7501), `foreground.cwd`, `first_message`, `labels`, `exit_code` |
 | Answer a blocked lane | `node scripts/herdr-orch.mjs respond --slug <slug> --lane <lane> (--surface \| --deny [--message TEXT] \| --answer TEXT)`: refuses `ANSWER_REFUSED` (not a question), `ASK_USER` (auth deny) |
+| Recover a run | `node scripts/herdr-orch.mjs resume --slug <slug>` → `ledgerTail`, `lanes[].next`, `lost`, `attention`, `git`, `worktrees`, `nextActions` |
 | Relaunch lost lane | `node scripts/herdr-orch.mjs relaunch --slug <slug> --lane <lane> [--cmd JSON] [--message TEXT]` → `mode: in-place` (kept shell) or `redispatch` (new generation) |
 | Lanes' 7501 | `node scripts/herdr-orch.mjs status --slug <slug>` → per lane `report` (`state`, `kind`, `msg`, `title`, `progress`, `app`), `counts`, and `attention` (blocked/error lanes with `next`) |
 | Start agent | `hc run --bg --name <name> --cwd <dir> [--on <m>] [--label K=V]... [--no-notify] [--outlive-parent] [--keep] [--rm] <template\|cmd> [task]` |

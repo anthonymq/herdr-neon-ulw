@@ -16,6 +16,7 @@ const usage = [
   'wait --slug SLUG [--timeout SECONDS] [--cwd DIR]',
   'relaunch --slug SLUG --lane LANE [--cmd JSON_ARGV] [--message TEXT] [--cwd DIR]',
   'respond --slug SLUG --lane LANE (--surface | --deny | --answer TEXT) [--message TEXT] [--cwd DIR]',
+  'resume --slug SLUG [--cwd DIR]',
   'inspect --terminal ADDRESS [--lines N]',
   'steer --terminal ADDRESS (--message TEXT | --message-file FILE) [--if working|idle] [--interrupt] [--force]',
   'validate-review --file FILE [--require-scenario NAMES]',
@@ -567,6 +568,34 @@ function respond(ctx, o) {
   return { ...base, keys, steered, next: steered ? 'keep-waiting' : 'steer' }
 }
 
+// Where a run stands, in one call, for an orchestrator coming back after a restart, a reboot or a compaction:
+// the ledger, every lane's next step (including lanes whose terminal is gone), git and the run's worktrees.
+function resumeView(ctx, o) {
+  const state = readState(ctx, o.slug)
+  const snapshot = status(ctx, o, state)
+  const ledgerPath = ctx.scratch(o.slug + '.md')
+  const ledgerTail = fs.existsSync(ledgerPath) ? fs.readFileSync(ledgerPath, 'utf8').split(/\r?\n/).slice(-40).join('\n') : null
+  const lanes = Object.entries(state.lanes).flatMap(([lane, record]) => {
+    const entry = record.dispatches?.find(d => d.dispatchId === record.activeDispatchId)
+    if (!entry) return []
+    const row = snapshot.terminals.find(t => t.lane === lane && t.active)
+    if (row) return [{ lane, dispatchId: row.dispatchId, terminal: row.terminal, state: row.state, keep: row.keep, report: row.report, result: row.result, next: row.next }]
+    // Its terminal is gone (removed, or never listed again): trust the lane's own verdict if it left one.
+    const result = resultOf(receiptPaths(ctx, o.slug, lane, entry.dispatchId).reportPath)
+    const next = result ? (result.verdict === 'DONE' ? 'verify-result' : 'read-then-decide') : 'relaunch-lost'
+    return [{ lane, dispatchId: entry.dispatchId, terminal: entry.terminal ?? null, state: 'gone', keep: Boolean(entry.keep), report: null, result, next }]
+  })
+  const head = optional(() => git(ctx.root, 'rev-parse', '--short', 'HEAD').trim())
+  return {
+    slug: o.slug, root: ctx.root, ledgerPath: ledgerTail == null ? null : ledgerPath, ledgerTail,
+    git: { branch: optional(() => git(ctx.root, 'rev-parse', '--abbrev-ref', 'HEAD').trim()), head, dirty: optional(() => git(ctx.root, 'status', '--porcelain').trim().length > 0) },
+    worktrees: optional(() => inventory(ctx, o.slug).worktrees) ?? [],
+    lanes, attention: snapshot.attention, counts: snapshot.counts,
+    lost: lanes.filter(l => l.next === 'relaunch-lost').map(l => l.lane),
+    nextActions: lanes.filter(l => !['keep-waiting', 'stale'].includes(l.next)).map(l => l.lane + ': ' + l.next),
+  }
+}
+
 function runInterruptAndSend(terminal, message, { ifStatus, interrupt, force }) {
   const meta = hc(['get', terminal, '--json'])
   if (meta.state === 'finished') fail('TERMINAL_FINISHED', 'Terminal has already exited: ' + terminal, { terminal })
@@ -1023,6 +1052,7 @@ async function main(args) {
   if (command === 'wait') return waitLanes(ctx, o)
   if (command === 'relaunch') return relaunch(ctx, o)
   if (command === 'respond') return respond(ctx, o)
+  if (command === 'resume') return resumeView(ctx, o)
   if (command === 'worktree diff') return diffWorktree(ctx, o, readState(ctx, o.slug))
   if (command === 'dispatch') return dispatch(ctx, o)
   if (command === 'repair') return repair(ctx, o)

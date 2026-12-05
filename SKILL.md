@@ -119,7 +119,7 @@ Before dispatching any writer on a non-trivial task:
 4. **40-Line Rewritten-In-Place Run Ledger** (mandatory for `Hard` or ≥2-lane runs):
    - Create git-ignored `.herdr-orch/<slug>.md` from [references/ledger-template.md](references/ledger-template.md), **rewritten in place** (never append-only), **≤40 lines**. Ensure `.herdr-orch/` is ignored (`.git/info/exclude` if the repo's `.gitignore` lacks it).
    - Tracks: goal, base SHA, baseline, exclusive owned-paths table, every lane's terminal ID/name, active dispatch ID, branch/worktree, `Stage × Certainty` tag, superseded dispatches, rulings, reviews, latest steering, blockers.
-   - **Compaction/restart recovery rule:** read the ledger, `.herdr-orch/state/<slug>.json`, `hc ls --all --label ulw.slug=<slug>`, and `git log` first — trust them over memory.
+   - **Compaction/restart recovery rule:** run `node scripts/herdr-orch.mjs resume --slug <slug>` first — the ledger tail, every lane's `next` (lanes whose terminal is gone included), lost lanes, `attention`, git branch/head/dirty and the run's worktrees in one call — and trust it over memory. Act on its `nextActions` (`relaunch-lost` → `relaunch`); read `git log` for what already merged.
 
 ## 4. Dispatch & Herdr Harness Realities
 

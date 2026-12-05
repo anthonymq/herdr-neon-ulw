@@ -187,8 +187,8 @@ test('preflight reports runtime, reachable templates, executable availability an
   const outside = f.invoke(['preflight'], { HC_TERMINAL_ID: '', HC_TERMINAL_SOCKET: '', HC_SESSION: '', HERDR_ENV: '', HERDR_PANE_ID: '', HERDR_WORKSPACE_ID: '' })
   assert.equal(outside.runtime, 'hc-outside')
   assert.equal(outside.insideHerdr, false)
-  assert.equal(f.ok('-h').usage.length, 16)
-  assert.equal(f.ok('worktree', 'diff', '--help').usage.length, 16)
+  assert.equal(f.ok('-h').usage.length, 17)
+  assert.equal(f.ok('worktree', 'diff', '--help').usage.length, 17)
   f.error('USAGE', 'unexpected')
 })
 
@@ -499,6 +499,31 @@ test('respond applies the blocked safety: surface any block, deny and re-steer, 
   f.error('NOT_BLOCKED', 'respond', ...slug, '--lane', 'busy', '--deny')
   f.error('USAGE', 'respond', ...slug, '--lane', 'perm', '--deny', '--surface')
   f.error('USAGE', 'respond', ...slug, '--lane', 'perm')
+})
+
+test('resume gathers ledger, every lane\'s next step (gone terminals included), git and worktrees in one call', t => {
+  const f = fixture(t)
+  const names = ['lost', 'busy', 'gonedone', 'gonebare']
+  const term = {}, rec = {}
+  for (const name of names) { rec[name] = f.ok('dispatch', ...slug, '--lane', name, '--role', 'implement', '--family', 'x', '--cmd', '["codex","--no-daemon"]', '--task', 'lane ' + name); term[name] = rec[name].terminal }
+  fs.writeFileSync(rec.gonedone.reportPath, 'ULW-RESULT: DONE merged\n')
+  fs.writeFileSync(path.join(f.repo, '.herdr-orch', 'widgets.md'), '# Run Ledger: widgets\n- **Goal (outcome):** widgets ship\n')
+  const db = f.state()
+  Object.assign(db.terminals.find(x => x.address === term.lost), { state: 'finished', reason: 'stopped_by_restart', status: null })
+  db.terminals.find(x => x.address === term.busy).status = { state: 'working' }
+  db.terminals = db.terminals.filter(x => x.address !== term.gonedone && x.address !== term.gonebare)
+  fs.writeFileSync(f.db, JSON.stringify(db))
+  fs.writeFileSync(path.join(f.repo, 'dirty.txt'), 'x')
+  const r = f.ok('resume', ...slug)
+  assert.deepEqual(Object.fromEntries(r.lanes.map(l => [l.lane, [l.state, l.next]])), {
+    lost: ['finished', 'relaunch-lost'], busy: ['live', 'keep-waiting'], gonedone: ['gone', 'verify-result'], gonebare: ['gone', 'relaunch-lost'] })
+  assert.deepEqual(r.lost.sort(), ['gonebare', 'lost'])
+  assert.deepEqual(r.nextActions.sort(), ['gonebare: relaunch-lost', 'gonedone: verify-result', 'lost: relaunch-lost'])
+  assert.ok(r.ledgerTail.includes('widgets ship'))
+  assert.equal(r.ledgerPath, path.join(fs.realpathSync(f.repo), '.herdr-orch', 'widgets.md'))
+  assert.deepEqual([r.git.branch, r.git.head, r.git.dirty], ['main', f.git(f.repo, 'rev-parse', '--short', 'HEAD'), true])
+  assert.deepEqual(r.worktrees, [])
+  assert.equal(r.lanes.find(l => l.lane === 'gonedone').result.summary, 'merged')
 })
 
 test('inspect and steer preserve screen evidence, refuse blocked terminals, and order intentional overrides', t => {
