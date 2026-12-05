@@ -55,6 +55,9 @@ switch (cmd) {
     // foreign row despite the filter to exercise the helper's second check.
     output = { terminals: state.terminals.map(({labels, parent, die_with_parent, status, ...t}) => ({ ...t, status: status?.state })),
       hidden_finished: 0, machines: state.machines ?? [] }; break
+  case 'wait':
+    if (args.slice(0, 3).join(' ') !== '--children any --json') throw Error('wait must be one hc wait --children any --json')
+    output = state.waitResponse ?? { reason: 'timeout', ended: false, children: [] }; break
   case 'get':
     output = get(args[0]); break
   case 'keys': {
@@ -183,8 +186,8 @@ test('preflight reports runtime, reachable templates, executable availability an
   const outside = f.invoke(['preflight'], { HC_TERMINAL_ID: '', HC_TERMINAL_SOCKET: '', HC_SESSION: '', HERDR_ENV: '', HERDR_PANE_ID: '', HERDR_WORKSPACE_ID: '' })
   assert.equal(outside.runtime, 'hc-outside')
   assert.equal(outside.insideHerdr, false)
-  assert.equal(f.ok('-h').usage.length, 13)
-  assert.equal(f.ok('worktree', 'diff', '--help').usage.length, 13)
+  assert.equal(f.ok('-h').usage.length, 14)
+  assert.equal(f.ok('worktree', 'diff', '--help').usage.length, 14)
   f.error('USAGE', 'unexpected')
 })
 
@@ -297,6 +300,51 @@ test('status reports each lane\'s OSC 7501 record and which lanes need the orche
     ['perm', 'blocked', 'permission', 'run rm -rf build?', 'deny-or-surface'],
   ])
   assert.deepEqual(st.counts, { blocked: 2, error: 1, done: 1, unreported: 1 })
+})
+
+test('wait makes one hc wait and names each woken lane with its 7501 record and next step', t => {
+  const f = fixture(t)
+  const lanes = { gate: { state: 'blocked', kind: 'permission', msg: 'run rm -rf build?' }, build: { state: 'working' },
+    crash: { state: 'error', msg: 'model unavailable' }, ship: { state: 'done', msg: 'slice landed' }, quit: { state: 'done' } }
+  const terminal = {}
+  for (const name of Object.keys(lanes)) {
+    terminal[name] = f.ok('dispatch', ...slug, '--lane', name, '--role', 'implement', '--family', 'codex',
+      '--cmd', '["codex","--no-daemon"]', '--task', 'lane ' + name).terminal
+  }
+  const db = f.state()
+  for (const [name, status] of Object.entries(lanes)) db.terminals.find(x => x.address === terminal[name]).status = status
+  db.terminals.find(x => x.address === terminal.quit).state = 'finished'
+  // hc names the lanes that stopped (nested under a helper here) but not why; an exited child is not named.
+  db.waitResponse = { reason: 'children', ended: true, children: [
+    { terminal: terminal.gate, ended: true, status: 'blocked', children: [] },
+    { terminal: 'thelper', ended: true, children: [{ terminal: terminal.crash, ended: true, status: 'error', children: [] }] },
+    { terminal: terminal.build, ended: false, status: 'working', children: [] },
+  ] }
+  fs.writeFileSync(f.db, JSON.stringify(db))
+  const before = f.state().calls.length
+  const w = f.ok('wait', ...slug, '--timeout', '30')
+  assert.deepEqual(f.state().calls.slice(before).filter(c => c[0] === 'wait'), [['wait', '--children', 'any', '--json', '--timeout', '30']])
+  assert.equal(w.event, 'lane')
+  assert.deepEqual(w.woke.map(x => [x.lane, x.report.state, x.report.kind, x.report.msg, x.next]).sort(), [
+    ['crash', 'error', null, 'model unavailable', 'read-then-decide'],
+    ['gate', 'blocked', 'permission', 'run rm -rf build?', 'deny-or-surface'],
+  ])
+  assert.deepEqual(w.otherChildren, ['thelper'])
+  assert.deepEqual(w.finished.map(x => [x.lane, x.next]), [['quit', 'inspect-exit']])
+  assert.deepEqual(w.attention.map(a => a.lane).sort(), ['crash', 'gate'])
+  const next = Object.fromEntries(f.ok('status', ...slug).terminals.map(x => [x.lane, x.next]))
+  assert.deepEqual(next, { gate: 'deny-or-surface', build: 'keep-waiting', crash: 'read-then-decide', ship: 'read-report', quit: 'inspect-exit' })
+
+  const db2 = f.state()
+  db2.waitResponse = { reason: 'timeout', ended: false, children: [{ terminal: terminal.build, ended: false, status: 'working', children: [] },
+    { terminal: terminal.gate, ended: true, status: 'blocked', children: [] }] }
+  fs.writeFileSync(f.db, JSON.stringify(db2))
+  const idle = f.ok('wait', ...slug)
+  assert.equal(idle.event, 'timeout')
+  assert.deepEqual(idle.woke, [])
+  assert.deepEqual(idle.attention.map(a => a.lane).sort(), ['crash', 'gate'])
+  assert.deepEqual(f.state().calls.filter(c => c[0] === 'wait').at(-1), ['wait', '--children', 'any', '--json'])
+  for (const bad of ['0', 'abc', '-5']) f.error('USAGE', 'wait', ...slug, '--timeout', bad)
 })
 
 test('inspect and steer preserve screen evidence, refuse blocked terminals, and order intentional overrides', t => {

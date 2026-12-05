@@ -28,7 +28,7 @@ Runtime truth lives in [references/herdr-runtime.md](references/herdr-runtime.md
 **Run loop at a glance:**
 ```text
 classify → preflight → baseline + scenarios + ledger → (worktree create) → dispatch all lanes in ONE call
-→ hc wait --children any (one per call) → on message: read report · on timeout: inspect + steer
+→ herdr-orch.mjs wait --slug (one per call) → act on each woken lane's `next` + `attention` · message: end the call · timeout: inspect + steer
 → repair in the same terminal (d1→d2) → merge + verify → fresh cross-family review + validate-review
 → verified teardown --slug → deliver
 ```
@@ -153,11 +153,18 @@ Before dispatching any writer on a non-trivial task:
 ## 5. Event-Driven Monitoring, Live Steering & Same-Terminal Repair
 
 ### The wait loop (zero-poll)
-- After dispatch, **one `hc wait --children any` per tool call** — never `sleep`, loops, `seq`, or chained waits. Do useful disjoint work between waits.
-- `reason: message` → end the tool call immediately; the `<hc>` message arrives as your next input.
-- `reason: status|children|exit` → `hc get <t> --json`, read the active report file, update the ledger tag.
-- `reason: timeout` (180 s) → **proactive monitoring check-in**, then a new wait:
-  1. `node scripts/herdr-orch.mjs status --slug <slug>` (or `hc ls --label ulw.slug=<slug> --table`). Each lane carries `report`, its own OSC 7501 record (`state`, `kind`, `msg`, `title`, `progress`, `app`; `null` when the program reports none); `counts` tallies live active lanes by state and `attention` lists the blocked or errored ones with `next`: `ask-user` (auth), `deny-or-surface` (permission), `answer-or-surface` (question), `read-then-decide` (error or unlabeled block). Act on `attention` first.
+- After dispatch, **one `node scripts/herdr-orch.mjs wait --slug <slug>` per tool call** — never `sleep`, loops, `seq`, or chained waits. It runs exactly one `hc wait --children any` (raw fallback) and answers which lane woke and what it needs, from the lanes' own OSC 7501 reports. Do useful disjoint work between waits.
+- `event: message` → end the tool call immediately; the `<hc>` message arrives as your next input.
+- `event: lane` → act on each `woke` lane's `next`, then on anything left in `attention` and `finished`:
+  - `ask-user` (blocked on auth) → surface `msg` to the user verbatim; never type credentials.
+  - `deny-or-surface` (permission) / `answer-or-surface` (question) → **Blocked safety** below.
+  - `read-then-decide` (error, or a block with no kind) → `inspect`, then repair in the same terminal or redispatch.
+  - `read-report` (turn ended: done or idle) → read the active report file, update the ledger tag, verify.
+  - `inspect-exit` (program ended) → `hc get <t>` for `exit_code` + `inspect`; resume or redispatch.
+  - `keep-waiting` (still working) → nothing; `otherChildren` names helpers outside the slug that stopped.
+- `event: idle` → no child is working: settle `finished` and `attention`, then merge, repair or redispatch.
+- `event: timeout` (180 s) → **proactive monitoring check-in**, then a new wait:
+  1. `node scripts/herdr-orch.mjs status --slug <slug>` (or `hc ls --label ulw.slug=<slug> --table`). Each lane carries `report`, its own OSC 7501 record (`state`, `kind`, `msg`, `title`, `progress`, `app`; `null` when the program reports none); `counts` tallies live active lanes by state and `attention` lists the blocked or errored ones; every lane carries the same `next` as `wait`. Act on `attention` first.
   2. For each working lane: `node scripts/herdr-orch.mjs inspect --terminal <t> --lines 80` (or `hc read <t> --lines 80`) and `git -C <worktree> status -s`.
   3. Drift signals: edits outside owned paths, scope creep or refactors, repeating the same failing command, re-reading the world without editing, mocking instead of proving, a stalled question, context bloat.
 - Use `hc wait --children all` only when every lane must finish before your next decision.

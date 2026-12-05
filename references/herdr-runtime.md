@@ -60,7 +60,7 @@ hc run --bg --keep --outlive-parent --name neon --cwd <repo> agy --model gemini-
 | Lanes' 7501 | `node scripts/herdr-orch.mjs status --slug <slug>` → per lane `report` (`state`, `kind`, `msg`, `title`, `progress`, `app`), `counts`, and `attention` (blocked/error lanes with `next`) |
 | Start agent | `hc run --bg --name <name> --cwd <dir> [--on <m>] [--label K=V]... [--no-notify] [--outlive-parent] [--keep] [--rm] <template\|cmd> [task]` |
 | Read screen | `hc read <t> --lines <N>` (ANSI-stripped; `--lines 0` = visible screen only) |
-| Wait | `hc wait --children any` · `hc wait --children all` · `hc wait <t> [--output X] [--timeout S]` |
+| Wait | `node scripts/herdr-orch.mjs wait --slug <slug> [--timeout S]` (one `hc wait --children any` + lane `event`/`woke`/`next`) · raw `hc wait --children any` · `hc wait --children all` · `hc wait <t> [--output X] [--timeout S]` |
 | Message | `hc send <t> "<text>" [--if idle\|working] [--wait] [--timeout S] [--force]` |
 | Stop a turn | `hc interrupt <t> [--timeout S]` → `{outcome: stopped\|exited\|still_working\|unknown, key}` |
 | Keys | `hc keys <t> <keys...>` (`enter`, `esc`, `tab`, `up`, `down`, `ctrl+c`, `alt+x`, `f5`, `a`) |
@@ -153,7 +153,9 @@ unsent first message even across core restarts.
   `<hc from="t7 name">...</hc>` messages reach Neon **only after the current tool call ends**.
 - `--children any`: next child news (turn ended, blocked, error, exit) or a message to Neon.
   `--children all`: until no child is working (or a message interrupts).
-- `reason` handling:
+- Prefer `node scripts/herdr-orch.mjs wait --slug <slug>`: the same single wait, plus `event` (`lane | message | idle | timeout`), the
+  `woke` lanes with their OSC 7501 `report` and `next`, `attention`, `counts`, and `finished`. hc names the children that stopped
+  but not why, and may not name one that exited, so read `finished` too. Raw `reason` handling:
 
 | `reason` | Meaning | Next action |
 |---|---|---|

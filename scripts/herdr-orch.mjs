@@ -13,6 +13,7 @@ const usage = [
   'dispatch --slug SLUG --lane LANE --role ROLE --family FAMILY (--template NAME | --cmd JSON_ARGV) (--task TEXT | --brief-file FILE) [--name NAME] [--cwd DIR] [--worktree PATH] [--on MACHINE] [--no-notify]',
   'repair --slug SLUG --lane LANE (--message TEXT | --message-file FILE) [--terminal ADDRESS] [--if working|idle] [--interrupt] [--force] [--cwd DIR]',
   'status --slug SLUG [--cwd DIR]',
+  'wait --slug SLUG [--timeout SECONDS] [--cwd DIR]',
   'inspect --terminal ADDRESS [--lines N]',
   'steer --terminal ADDRESS (--message TEXT | --message-file FILE) [--if working|idle] [--interrupt] [--force]',
   'validate-review --file FILE [--require-scenario NAMES]',
@@ -643,6 +644,17 @@ function attentionOf(t) {
   return null
 }
 
+// The orchestrator's next step for any lane: attention first, then what its state leaves to do.
+function nextOf(t) {
+  if (!t.active) return 'stale'
+  if (t.state === 'finished') return 'inspect-exit'
+  const urgent = attentionOf(t)
+  if (urgent) return urgent
+  if (t.report?.state === 'working') return 'keep-waiting'
+  if (t.report?.state === 'done' || t.report?.state === 'idle') return 'read-report'
+  return 'read-then-decide'
+}
+
 function status(ctx, o, state) {
   const terminals = listTerminals(ctx, o.slug, state).map(t => {
     const lane = t.labels['ulw.lane']
@@ -658,7 +670,7 @@ function status(ctx, o, state) {
       ...paths, reportExists: Boolean(paths.reportPath && fs.existsSync(paths.reportPath)),
       reviewExists: Boolean(paths.reviewPath && fs.existsSync(paths.reviewPath)),
     }
-  })
+  }).map(t => ({ ...t, next: nextOf(t) }))
   const unlistedDispatches = []
   for (const [lane, record] of Object.entries(state.lanes)) {
     for (const d of record.dispatches ?? []) {
@@ -674,6 +686,29 @@ function status(ctx, o, state) {
   const counts = {}
   for (const t of terminals) if (t.active && t.state === 'live') counts[t.report?.state ?? 'unreported'] = (counts[t.report?.state ?? 'unreported'] ?? 0) + 1
   return { slug: o.slug, terminals, attention, counts, unlistedDispatches }
+}
+
+// One wake of the run loop: exactly one `hc wait --children any` (the zero-poll rule), then the lanes'
+// own OSC 7501 records. hc names the children that stopped but not why, and an exited child may not be
+// named at all, so the snapshot taken after the wake is what says which lane needs what.
+function waitLanes(ctx, o) {
+  if (o.timeout !== undefined && (!/^\d+$/.test(o.timeout) || Number(o.timeout) < 1)) fail('USAGE', '--timeout must be a positive number of seconds')
+  const raw = hc(['wait', '--children', 'any', '--json', ...(o.timeout ? ['--timeout', o.timeout] : [])])
+  // On a timeout (or a message to the parent) hc lists every child that isn't working, news or not: only
+  // a real wake names the lanes that just stopped. Known blocks stay visible through `attention`.
+  const stopped = []
+  const walk = rows => { for (const c of rows ?? []) { if (c.ended) stopped.push(address(c.terminal)); walk(c.children) } }
+  if (raw.reason !== 'timeout' && raw.reason !== 'message') walk(raw.children)
+  const snapshot = status(ctx, o, readState(ctx, o.slug))
+  const woke = snapshot.terminals.filter(t => stopped.includes(t.terminal))
+  const event = raw.reason === 'timeout' ? 'timeout' : raw.reason === 'message' ? 'message' : stopped.length ? 'lane' : 'idle'
+  return {
+    slug: o.slug, event, woke,
+    // Helpers outside this slug (checks, servers) that stopped: not lanes, but the wake was theirs.
+    otherChildren: stopped.filter(a => !woke.some(t => t.terminal === a)),
+    attention: snapshot.attention, counts: snapshot.counts,
+    finished: snapshot.terminals.filter(t => t.active && t.state === 'finished').map(t => ({ terminal: t.terminal, lane: t.lane, dispatchId: t.dispatchId, next: t.next })),
+  }
 }
 
 function inspect(o) {
@@ -861,6 +896,7 @@ async function main(args) {
   if (command === 'steer') return steer(o)
   const ctx = repo(o)
   if (command === 'status') return status(ctx, o, readState(ctx, o.slug))
+  if (command === 'wait') return waitLanes(ctx, o)
   if (command === 'worktree diff') return diffWorktree(ctx, o, readState(ctx, o.slug))
   if (command === 'dispatch') return dispatch(ctx, o)
   if (command === 'repair') return repair(ctx, o)
