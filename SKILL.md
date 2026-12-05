@@ -157,7 +157,7 @@ Before dispatching any writer on a non-trivial task:
 - `reason: message` → end the tool call immediately; the `<hc>` message arrives as your next input.
 - `reason: status|children|exit` → `hc get <t> --json`, read the active report file, update the ledger tag.
 - `reason: timeout` (180 s) → **proactive monitoring check-in**, then a new wait:
-  1. `node scripts/herdr-orch.mjs status --slug <slug>` (or `hc ls --label ulw.slug=<slug> --table`).
+  1. `node scripts/herdr-orch.mjs status --slug <slug>` (or `hc ls --label ulw.slug=<slug> --table`). Each lane carries `report`, its own OSC 7501 record (`state`, `kind`, `msg`, `title`, `progress`, `app`; `null` when the program reports none); `counts` tallies live active lanes by state and `attention` lists the blocked or errored ones with `next`: `ask-user` (auth), `deny-or-surface` (permission), `answer-or-surface` (question), `read-then-decide` (error or unlabeled block). Act on `attention` first.
   2. For each working lane: `node scripts/herdr-orch.mjs inspect --terminal <t> --lines 80` (or `hc read <t> --lines 80`) and `git -C <worktree> status -s`.
   3. Drift signals: edits outside owned paths, scope creep or refactors, repeating the same failing command, re-reading the world without editing, mocking instead of proving, a stalled question, context bloat.
 - Use `hc wait --children all` only when every lane must finish before your next decision.

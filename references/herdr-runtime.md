@@ -57,6 +57,7 @@ hc run --bg --keep --outlive-parent --name neon --cwd <repo> agy --model gemini-
 | Templates | `hc templates --json` → `{templates:[{name,description,command,error}]}` |
 | List terminals | `hc ls [--all] [--label ulw.slug=<slug>] [--table] [--json]` |
 | One terminal | `hc get <t> --json` → `state`, `status` (OSC 7501), `foreground.cwd`, `first_message`, `labels`, `exit_code` |
+| Lanes' 7501 | `node scripts/herdr-orch.mjs status --slug <slug>` → per lane `report` (`state`, `kind`, `msg`, `title`, `progress`, `app`), `counts`, and `attention` (blocked/error lanes with `next`) |
 | Start agent | `hc run --bg --name <name> --cwd <dir> [--on <m>] [--label K=V]... [--no-notify] [--outlive-parent] [--keep] [--rm] <template\|cmd> [task]` |
 | Read screen | `hc read <t> --lines <N>` (ANSI-stripped; `--lines 0` = visible screen only) |
 | Wait | `hc wait --children any` · `hc wait --children all` · `hc wait <t> [--output X] [--timeout S]` |
@@ -90,7 +91,8 @@ Errors are `{error: {kind, message, hint}}` on stderr.
 
 - **OSC 7501** = the program's own status record: `state` ∈ `idle | working | done | blocked | error`, plus
   optional `kind` (`permission | question | auth`, blocked only), `msg`, `title`, `progress`. Words are the
-  program's own; **never guess status from screen text**. Plain programs (shells, builds) report none, so
+  program's own; **never guess status from screen text**. `hc get` keeps the whole record (`msg`/`title` decoded);
+  `hc ls` rows carry only the `state` word, so read a lane's `kind` and `msg` through `hc get` or `herdr-orch.mjs status`. Plain programs (shells, builds) report none, so
   `hc wait <t>` waits for exit.
 - **OSC 7577** = the program's resume command. `--keep` / `hc keep <t>` uses it to bring a lost terminal back
   in place (signal death or host loss); ordinary exits and `hc kill` stay final. Windows resume requires PowerShell

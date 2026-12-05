@@ -273,6 +273,32 @@ test('dispatch fences generations, forwards paths and argv literally, and report
   assert.deepEqual(disk.lanes.core.dispatches.map(e => e.phase), ['superseded','superseded','superseded','superseded','active'])
 })
 
+test('status reports each lane\'s OSC 7501 record and which lanes need the orchestrator', t => {
+  const f = fixture(t)
+  const lanes = { auth: { state: 'blocked', kind: 'auth', msg: 'sign in needed', title: 'Login', app: 'claude' },
+    perm: { state: 'blocked', kind: 'permission', msg: 'run rm -rf build?' }, crash: { state: 'error', msg: 'model unavailable' },
+    ok: { state: 'done', progress: 100 }, quiet: null }
+  const terminal = {}
+  for (const name of Object.keys(lanes)) {
+    terminal[name] = f.ok('dispatch', ...slug, '--lane', name, '--role', 'implement', '--family', 'codex',
+      '--cmd', '["codex","--no-daemon"]', '--task', 'lane ' + name).terminal
+  }
+  const db = f.state()
+  for (const [name, status] of Object.entries(lanes)) db.terminals.find(x => x.address === terminal[name]).status = status
+  fs.writeFileSync(f.db, JSON.stringify(db))
+  const st = f.ok('status', ...slug)
+  const byLane = Object.fromEntries(st.terminals.map(x => [x.lane, x.report]))
+  assert.deepEqual(byLane.auth, { state: 'blocked', kind: 'auth', msg: 'sign in needed', title: 'Login', progress: null, app: 'claude' })
+  assert.equal(byLane.ok.progress, 100)
+  assert.equal(byLane.quiet, null)
+  assert.deepEqual(st.attention.map(a => [a.lane, a.state, a.kind, a.msg, a.next]).sort(), [
+    ['auth', 'blocked', 'auth', 'sign in needed', 'ask-user'],
+    ['crash', 'error', null, 'model unavailable', 'read-then-decide'],
+    ['perm', 'blocked', 'permission', 'run rm -rf build?', 'deny-or-surface'],
+  ])
+  assert.deepEqual(st.counts, { blocked: 2, error: 1, done: 1, unreported: 1 })
+})
+
 test('inspect and steer preserve screen evidence, refuse blocked terminals, and order intentional overrides', t => {
   const f = fixture(t)
   const a = f.ok(...assign, '--template', 'ulw-astra', '--task', 'TRUST_DIALOG')

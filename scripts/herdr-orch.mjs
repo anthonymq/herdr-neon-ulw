@@ -622,6 +622,27 @@ function listTerminals(ctx, slug, state, verifyMachines = false) {
     })
 }
 
+// A lane's OSC 7501 record as hc keeps it: `hc get` has the whole report, `hc ls` rows only the word.
+// Plain programs report nothing (null). The words are the agent's own; never fill them from screen text.
+function osc7501(status) {
+  if (!status) return null
+  if (typeof status === 'string') return { state: status, kind: null, msg: null, title: null, progress: null, app: null }
+  const { state = null, kind = null, msg = null, title = null, progress = null, app = null } = status
+  return { state, kind, msg, title, progress, app }
+}
+
+// What a lane's report asks of the orchestrator, after SKILL.md's blocked safety: a question within your
+// rulings authority you answer; a permission is never approved for the user (deny and re-steer, or surface
+// it); auth needs the user. Errors and unlabeled blocks are read before anything is sent.
+const ATTENTION = { blocked: { auth: 'ask-user', permission: 'deny-or-surface', question: 'answer-or-surface' }, error: 'read-then-decide' }
+function attentionOf(t) {
+  if (!t.active || t.state !== 'live') return null
+  const r = t.report
+  if (r?.state === 'blocked') return ATTENTION.blocked[r.kind] ?? 'read-then-decide'
+  if (r?.state === 'error') return ATTENTION.error
+  return null
+}
+
 function status(ctx, o, state) {
   const terminals = listTerminals(ctx, o.slug, state).map(t => {
     const lane = t.labels['ulw.lane']
@@ -633,7 +654,7 @@ function status(ctx, o, state) {
     const paths = entry ? receiptPaths(ctx, o.slug, lane, dispatchId) : {}
     return {
       terminal, name: t.name, lane, dispatchId, role: t.labels['ulw.role'], family: t.labels['ulw.family'],
-      active, stale: !active, state: t.state, status: t.status, cwd: t.foreground?.cwd ?? t.cwd,
+      active, stale: !active, state: t.state, status: t.status, report: osc7501(t.status), cwd: t.foreground?.cwd ?? t.cwd,
       ...paths, reportExists: Boolean(paths.reportPath && fs.existsSync(paths.reportPath)),
       reviewExists: Boolean(paths.reviewPath && fs.existsSync(paths.reviewPath)),
     }
@@ -646,7 +667,13 @@ function status(ctx, o, state) {
       }
     }
   }
-  return { slug: o.slug, terminals, unlistedDispatches }
+  const attention = terminals.flatMap(t => {
+    const next = attentionOf(t)
+    return next ? [{ terminal: t.terminal, lane: t.lane, dispatchId: t.dispatchId, state: t.report.state, kind: t.report.kind, msg: t.report.msg, next }] : []
+  })
+  const counts = {}
+  for (const t of terminals) if (t.active && t.state === 'live') counts[t.report?.state ?? 'unreported'] = (counts[t.report?.state ?? 'unreported'] ?? 0) + 1
+  return { slug: o.slug, terminals, attention, counts, unlistedDispatches }
 }
 
 function inspect(o) {
