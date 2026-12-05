@@ -157,7 +157,8 @@ Before dispatching any writer on a non-trivial task:
 - `event: message` → end the tool call immediately; the `<hc>` message arrives as your next input.
 - `event: lane` → act on each `woke` lane's `next`, then on anything left in `attention` and `finished`:
   - `ask-user` (blocked on auth) → surface `msg` to the user verbatim; never type credentials.
-  - `deny-or-surface` (permission) / `answer-or-surface` (question) → **Blocked safety** below.
+  - `deny-or-surface` (permission) / `answer-or-surface` (question) → **Blocked safety** below, applied with
+    `node scripts/herdr-orch.mjs respond --slug <slug> --lane <lane> (--surface | --deny [--message "<re-steer>"] | --answer "<text>")`.
   - `read-then-decide` (error, or a block with no kind) → `inspect`, then repair in the same terminal or redispatch.
   - `verify-result` (the lane's report ends `ULW-RESULT: DONE …`, shown as `result`) → verify it on the real surface before believing it.
   - `read-report` (turn ended with no `ULW-RESULT:` line) → read the active report file, update the ledger tag, verify. A `BLOCKED`/`FAILED` result routes to `read-then-decide`.
@@ -181,7 +182,7 @@ Before dispatching any writer on a non-trivial task:
 - **Mid-turn nudge (non-destructive):** `node scripts/herdr-orch.mjs steer --terminal <t> --message "<correction>" --if working` (raw: `hc send <t> --if working "<correction>"`). Agents queue it into the running turn.
 - **Hard redirect:** `steer ... --interrupt` (verifies `outcome: stopped` before sending with `--if idle`, failing loudly on `still_working`; raw: `hc interrupt <t>` → verify `outcome: stopped`, then `hc send <t> --if idle "<new direction>"`). `hc interrupt` stops the turn, not the process — context stays warm.
 - Exit 10 `status_mismatch` → `hc get <t>` and pick the path matching its real status.
-- **Blocked safety:** `blocked` means a person is needed. Read the screen and `status.kind`. `question` within your rulings authority → answer it and log a ruling. `permission` or `auth` → **never approve on the user's behalf and never `--force` past it**: deny/escape and re-steer to an in-scope path, or surface it verbatim to the user.
+- **Blocked safety** (`respond` enforces it: `--answer` only for a question, `--deny` never for auth, `--surface` returns the dialog for the user untouched): `blocked` means a person is needed. Read the screen and `status.kind`. `question` within your rulings authority → answer it and log a ruling. `permission` or `auth` → **never approve on the user's behalf and never `--force` past it**: deny/escape and re-steer to an in-scope path, or surface it verbatim to the user.
 - **Cancel** a superseded lane: `hc interrupt <t>`, `hc kill <t>`, `hc rm <t>`; mark its dispatch superseded.
 
 ### Same-terminal repair loop (warm context)

@@ -62,6 +62,7 @@ switch (cmd) {
     output = get(args[0]); break
   case 'keys': {
     const t = get(args[0])
+    if (args.includes('esc') && t.status?.state === 'blocked') t.status = { state: 'idle' }
     if (args.includes('enter') && t.draftScreen) {
       t.status = { state: 'working' }
       t.draftScreen = null
@@ -186,8 +187,8 @@ test('preflight reports runtime, reachable templates, executable availability an
   const outside = f.invoke(['preflight'], { HC_TERMINAL_ID: '', HC_TERMINAL_SOCKET: '', HC_SESSION: '', HERDR_ENV: '', HERDR_PANE_ID: '', HERDR_WORKSPACE_ID: '' })
   assert.equal(outside.runtime, 'hc-outside')
   assert.equal(outside.insideHerdr, false)
-  assert.equal(f.ok('-h').usage.length, 15)
-  assert.equal(f.ok('worktree', 'diff', '--help').usage.length, 15)
+  assert.equal(f.ok('-h').usage.length, 16)
+  assert.equal(f.ok('worktree', 'diff', '--help').usage.length, 16)
   f.error('USAGE', 'unexpected')
 })
 
@@ -467,6 +468,37 @@ test('relaunch resumes a lost lane in place when kept, or as a new generation wi
   assert.deepEqual(f.ok('relaunch', ...slug, '--lane', 'tool', '--cmd', '["mytool","--resume"]').argv, ['mytool', '--resume'])
   f.error('NOT_LOST', 'relaunch', ...slug, '--lane', 'alive')
   f.error('NO_LANE', 'relaunch', ...slug, '--lane', 'nobody')
+})
+
+test('respond applies the blocked safety: surface any block, deny and re-steer, answer only questions', t => {
+  const f = fixture(t)
+  const lanes = { perm: { state: 'blocked', kind: 'permission', msg: 'run rm -rf build?' }, ask: { state: 'blocked', kind: 'question', msg: 'which file?' },
+    login: { state: 'blocked', kind: 'auth', msg: 'sign in' }, busy: { state: 'working' } }
+  const term = {}
+  for (const name of Object.keys(lanes)) term[name] = f.ok('dispatch', ...slug, '--lane', name, '--role', 'implement', '--family', 'x', '--cmd', '["codex","--no-daemon"]', '--task', 'lane ' + name).terminal
+  const db = f.state()
+  for (const [name, status] of Object.entries(lanes)) db.terminals.find(x => x.address === term[name]).status = status
+  fs.writeFileSync(f.db, JSON.stringify(db))
+  const since = () => { const n = f.state().calls.length; return () => f.state().calls.slice(n).filter(c => ['keys', 'send'].includes(c[0])) }
+  let typed = since()
+  const s = f.ok('respond', ...slug, '--lane', 'login', '--surface')
+  assert.deepEqual([s.kind, s.msg, s.next], ['auth', 'sign in', 'ask-user'])
+  assert.ok(s.screen.includes(term.login))
+  assert.deepEqual(typed(), [])
+  f.error('ASK_USER', 'respond', ...slug, '--lane', 'login', '--deny')
+  f.error('ANSWER_REFUSED', 'respond', ...slug, '--lane', 'perm', '--answer', 'yes')
+  f.error('ANSWER_REFUSED', 'respond', ...slug, '--lane', 'login', '--answer', 'hunter2')
+  assert.deepEqual(typed(), [])
+  typed = since()
+  const q = f.ok('respond', ...slug, '--lane', 'ask', '--answer', 'src/x.rs only')
+  assert.deepEqual(typed(), [['send', '--json', '--force', '--', term.ask, 'src/x.rs only']])
+  typed = since()
+  const d = f.ok('respond', ...slug, '--lane', 'perm', '--deny', '--message', 'Stay in your owned paths; do not delete build/.')
+  assert.deepEqual(typed(), [['keys', term.perm, 'esc', '--json'], ['send', '--json', '--', term.perm, 'Stay in your owned paths; do not delete build/.']])
+  assert.equal(d.next, 'keep-waiting')
+  f.error('NOT_BLOCKED', 'respond', ...slug, '--lane', 'busy', '--deny')
+  f.error('USAGE', 'respond', ...slug, '--lane', 'perm', '--deny', '--surface')
+  f.error('USAGE', 'respond', ...slug, '--lane', 'perm')
 })
 
 test('inspect and steer preserve screen evidence, refuse blocked terminals, and order intentional overrides', t => {

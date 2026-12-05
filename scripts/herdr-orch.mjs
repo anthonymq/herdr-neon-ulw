@@ -15,6 +15,7 @@ const usage = [
   'status --slug SLUG [--cwd DIR]',
   'wait --slug SLUG [--timeout SECONDS] [--cwd DIR]',
   'relaunch --slug SLUG --lane LANE [--cmd JSON_ARGV] [--message TEXT] [--cwd DIR]',
+  'respond --slug SLUG --lane LANE (--surface | --deny | --answer TEXT) [--message TEXT] [--cwd DIR]',
   'inspect --terminal ADDRESS [--lines N]',
   'steer --terminal ADDRESS (--message TEXT | --message-file FILE) [--if working|idle] [--interrupt] [--force]',
   'validate-review --file FILE [--require-scenario NAMES]',
@@ -22,7 +23,7 @@ const usage = [
   'install-hooks [--dest FILE] [--force]',
   'teardown --slug SLUG [--keep-worktrees] [--cwd DIR]',
 ]
-const switches = new Set(['no-notify', 'keep', 'interrupt', 'force', 'keep-worktrees'])
+const switches = new Set(['no-notify', 'keep', 'interrupt', 'force', 'keep-worktrees', 'surface', 'deny'])
 const identifier = /^[a-z0-9][a-z0-9_-]{0,31}$/
 const hcBin = process.env.HERDR_ORCH_HC_BIN || 'hc'
 const herdrBin = process.env.HERDR_ORCH_HERDR_BIN || 'herdr'
@@ -543,6 +544,29 @@ async function relaunch(ctx, o) {
   return { mode: 'redispatch', ...receipt, argv }
 }
 
+// SKILL.md's blocked safety as one command, for the lane the core says is blocked. surface hands the dialog
+// to the user untouched; deny escapes it and re-steers (never for auth: only the user signs in); answer
+// types an answer and is only for a question, never a permission or a login.
+function respond(ctx, o) {
+  const modes = ['surface', 'deny', 'answer'].filter(m => m in o)
+  if (modes.length !== 1) fail('USAGE', 'Supply exactly one of --surface, --deny and --answer')
+  const mode = modes[0]
+  const row = status(ctx, o, readState(ctx, o.slug)).terminals.find(t => t.lane === o.lane && t.active)
+  if (!row || row.state !== 'live') fail('NOT_LIVE', 'No live active terminal for lane ' + o.lane)
+  if (row.report?.state !== 'blocked') fail('NOT_BLOCKED', 'Lane ' + o.lane + ' is not blocked (' + (row.report?.state ?? 'no report') + ')', { next: row.next })
+  const { kind, msg, title } = row.report
+  const base = { slug: o.slug, lane: o.lane, terminal: row.terminal, kind, msg, title, mode }
+  if (mode === 'surface') return { ...base, screen: run(hcBin, ['read', row.terminal, '--lines', '40']), next: 'ask-user' }
+  if (mode === 'answer') {
+    if (kind !== 'question') fail('ANSWER_REFUSED', 'Only a question is answered for the user; a ' + (kind ?? 'unlabeled') + ' block is denied or surfaced', { kind, msg })
+    return { ...base, sent: hc(['send', '--json', '--force', '--', row.terminal, required(o.answer, '--answer')]) }
+  }
+  if (kind === 'auth') fail('ASK_USER', 'A login is the user\'s: surface it instead', { kind, msg })
+  const keys = hc(['keys', row.terminal, 'esc', '--json'])
+  const steered = o.message ? hc(['send', '--json', '--', row.terminal, o.message]) : null
+  return { ...base, keys, steered, next: steered ? 'keep-waiting' : 'steer' }
+}
+
 function runInterruptAndSend(terminal, message, { ifStatus, interrupt, force }) {
   const meta = hc(['get', terminal, '--json'])
   if (meta.state === 'finished') fail('TERMINAL_FINISHED', 'Terminal has already exited: ' + terminal, { terminal })
@@ -998,6 +1022,7 @@ async function main(args) {
   if (command === 'status') return status(ctx, o, readState(ctx, o.slug))
   if (command === 'wait') return waitLanes(ctx, o)
   if (command === 'relaunch') return relaunch(ctx, o)
+  if (command === 'respond') return respond(ctx, o)
   if (command === 'worktree diff') return diffWorktree(ctx, o, readState(ctx, o.slug))
   if (command === 'dispatch') return dispatch(ctx, o)
   if (command === 'repair') return repair(ctx, o)
