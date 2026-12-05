@@ -388,6 +388,7 @@ function prepareDispatch(ctx, o, state, argv, task) {
     'Write detailed evidence to ' + reportPath + '.',
     'If assigned a structured review, write the verdict to ' + reviewPath + '.',
     ...(o.on ? ['These artifact paths are on the orchestrator machine. Use the shared filesystem or hc file write on the parent machine.'] : []),
+    'End the report file with one line the orchestrator parses: ULW-RESULT: DONE|BLOCKED|FAILED <one-line summary>.',
     'When finished or blocked, report back via ' + reportTarget + '. Include the assignment ID and artifact path.',
     '', expandedTask,
   ].join('\n')
@@ -406,7 +407,8 @@ function prepareDispatch(ctx, o, state, argv, task) {
   if (o['no-notify']) args.push('--no-notify')
   // A kept lane survives a core restart or reboot as a shell at the same address (hc never reruns its task).
   if (o.keep) args.push('--keep')
-  for (const [k, v] of Object.entries({ slug, lane, role, dispatch: dispatchId, family, repo: ctx.repoId })) {
+  // ulw.root lets other tools (a dashboard, a later session) find this run's state from the lane alone.
+  for (const [k, v] of Object.entries({ slug, lane, role, dispatch: dispatchId, family, repo: ctx.repoId, root: ctx.root })) {
     args.push('--label', 'ulw.' + k + '=' + v)
   }
   const entry = { dispatchId, name, cwd, role, family, machine: o.on, keep: Boolean(o.keep), command: argv, launcherPid: process.pid, phase: 'launching', reportPath, reviewPath, promptPath, launchMessage }
@@ -638,8 +640,22 @@ function osc7501(status) {
 // rulings authority you answer; a permission is never approved for the user (deny and re-steer, or surface
 // it); auth needs the user. Errors and unlabeled blocks are read before anything is sent.
 const ATTENTION = { blocked: { auth: 'ask-user', permission: 'deny-or-surface', question: 'answer-or-surface' }, error: 'read-then-decide' }
+// A live lane that has never reported an OSC 7501 status for this long is likely stuck before its first
+// turn (a dialog, a login, a wrong command): look at it rather than wait on it.
+const SILENT_SECONDS = Number(process.env.HERDR_ORCH_SILENT_SECONDS ?? 120)
+
+// The lane's own verdict, from the last `ULW-RESULT:` line of its report file (the brief asks for one).
+const RESULT_LINE = /^ULW-RESULT:\s*(DONE|BLOCKED|FAILED)\b[\s:—-]*(.*)$/gm
+function resultOf(reportPath) {
+  if (!reportPath || !fs.existsSync(reportPath)) return null
+  const text = fs.readFileSync(reportPath, 'utf8')
+  const last = [...text.slice(-65536).matchAll(RESULT_LINE)].at(-1)
+  return last ? { verdict: last[1], summary: last[2].trim() || null } : null
+}
+
 function attentionOf(t) {
   if (!t.active || t.state !== 'live') return null
+  if (!t.report && !t.recovered && t.silentForSeconds != null && t.silentForSeconds >= SILENT_SECONDS) return 'inspect-silent'
   const r = t.report
   if (r?.state === 'blocked') return ATTENTION.blocked[r.kind] ?? 'read-then-decide'
   if (r?.state === 'error') return ATTENTION.error
@@ -668,11 +684,13 @@ function recovered(t, entry) {
 function nextOf(t) {
   if (!t.active) return 'stale'
   if (lost(t)) return 'relaunch-lost'
-  if (t.state === 'finished') return 'inspect-exit'
+  // A lane that wrote its verdict: DONE still needs verifying, anything else needs a decision.
+  const byResult = t.result && (t.result.verdict === 'DONE' ? 'verify-result' : 'read-then-decide')
+  if (t.state === 'finished') return byResult || 'inspect-exit'
   const urgent = attentionOf(t)
   if (urgent) return urgent
-  if (t.report?.state === 'working') return 'keep-waiting'
-  if (t.report?.state === 'done' || t.report?.state === 'idle') return 'read-report'
+  if (t.report?.state === 'working' || !t.report) return 'keep-waiting'
+  if (t.report.state === 'done' || t.report.state === 'idle') return byResult || 'read-report'
   return 'read-then-decide'
 }
 
@@ -689,7 +707,8 @@ function status(ctx, o, state) {
       terminal, name: t.name, lane, dispatchId, role: t.labels['ulw.role'], family: t.labels['ulw.family'],
       active, stale: !active, state: t.state, reason: t.reason ?? null, exitCode: t.exit_code ?? null, signal: t.signal ?? null,
       keep: Boolean(t.keep), recovered: recovered(t, entry), status: t.status, report: osc7501(t.status), cwd: t.foreground?.cwd ?? t.cwd,
-      ...paths, reportExists: Boolean(paths.reportPath && fs.existsSync(paths.reportPath)),
+      silentForSeconds: t.state === 'live' && !osc7501(t.status) && t.created_ms ? Math.max(0, Math.floor((Date.now() - t.created_ms) / 1000)) : null,
+      ...paths, reportExists: Boolean(paths.reportPath && fs.existsSync(paths.reportPath)), result: resultOf(paths.reportPath),
       reviewExists: Boolean(paths.reviewPath && fs.existsSync(paths.reviewPath)),
     }
   }).map(t => ({ ...t, next: nextOf(t) }))
@@ -703,7 +722,7 @@ function status(ctx, o, state) {
   }
   const attention = terminals.flatMap(t => {
     const next = attentionOf(t)
-    return next ? [{ terminal: t.terminal, lane: t.lane, dispatchId: t.dispatchId, state: t.report.state, kind: t.report.kind, msg: t.report.msg, next }] : []
+    return next ? [{ terminal: t.terminal, lane: t.lane, dispatchId: t.dispatchId, state: t.report?.state ?? null, kind: t.report?.kind ?? null, msg: t.report?.msg ?? null, silentForSeconds: t.silentForSeconds, next }] : []
   })
   const counts = {}
   for (const t of terminals) if (t.active && t.state === 'live') counts[t.report?.state ?? 'unreported'] = (counts[t.report?.state ?? 'unreported'] ?? 0) + 1

@@ -159,13 +159,15 @@ Before dispatching any writer on a non-trivial task:
   - `ask-user` (blocked on auth) → surface `msg` to the user verbatim; never type credentials.
   - `deny-or-surface` (permission) / `answer-or-surface` (question) → **Blocked safety** below.
   - `read-then-decide` (error, or a block with no kind) → `inspect`, then repair in the same terminal or redispatch.
-  - `read-report` (turn ended: done or idle) → read the active report file, update the ledger tag, verify.
+  - `verify-result` (the lane's report ends `ULW-RESULT: DONE …`, shown as `result`) → verify it on the real surface before believing it.
+  - `read-report` (turn ended with no `ULW-RESULT:` line) → read the active report file, update the ledger tag, verify. A `BLOCKED`/`FAILED` result routes to `read-then-decide`.
+  - `inspect-silent` (live, but no OSC 7501 status for `HERDR_ORCH_SILENT_SECONDS`, default 120) → `inspect`: likely stuck before its first turn (dialog, login, wrong command).
   - `inspect-exit` (program ended: `reason: exited` with `exitCode`, or killed) → `inspect`; repair or redispatch.
   - `relaunch-lost` (the core lost it: a core restart or reboot, `reason: stopped_by_restart`, or death by signal) → nothing
     re-runs on its own. Kept lane (`keep: true`, back as a shell at the same address): type the agent's resume command
     there (`hc send <t> "codex --no-daemon resume --last"`, `claude -c`, `agy --conversation=<id>`). Otherwise dispatch a
     new generation in the same worktree with that resume command as `--cmd`. `wait` lists these lanes under `lost`.
-  - `keep-waiting` (still working) → nothing; `otherChildren` names helpers outside the slug that stopped.
+  - `keep-waiting` (still working, or too young to have reported) → nothing; `otherChildren` names helpers outside the slug that stopped.
 - `event: idle` → no child is working: settle `finished` and `attention`, then merge, repair or redispatch.
 - `event: timeout` (180 s) → **proactive monitoring check-in**, then a new wait:
   1. `node scripts/herdr-orch.mjs status --slug <slug>` (or `hc ls --label ulw.slug=<slug> --table`). Each lane carries `report`, its own OSC 7501 record (`state`, `kind`, `msg`, `title`, `progress`, `app`; `null` when the program reports none); `counts` tallies live active lanes by state and `attention` lists the blocked or errored ones; every lane carries the same `next` as `wait`. Act on `attention` first.

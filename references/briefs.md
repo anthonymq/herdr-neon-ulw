@@ -71,7 +71,7 @@ Acceptance Scenarios & Proof (binding):
 - Run `<scoped check command>` AFTER your final edit (any edit invalidates earlier runs).
 - Report live runs and mocked/intercepted checks separately—never present a mock as live proof.
 
-Report file must contain:
+Report file must contain (its last line is always `ULW-RESULT: DONE|BLOCKED|FAILED <one-line summary>`, which `status` reads as `result`):
   1. Commit SHA + changed paths
   2. Scenario PASS/FAIL + exact proof commands/exit codes
   3. Any premise mismatches, skipped checks, or out-of-scope observations
@@ -107,7 +107,7 @@ Rules:
   processes, `.env*` untouched. Leaf researcher (do not start agents).
 - Your only permitted write is <report_path>.
 
-Report file must contain:
+Report file must contain (its last line is always `ULW-RESULT: DONE|BLOCKED|FAILED <one-line summary>`, which `status` reads as `result`):
 - Direct answer to the question with exact `file:line` citations
 - Existing conventions, interfaces, and test/build commands discovered
 - Any gaps or contradictions found

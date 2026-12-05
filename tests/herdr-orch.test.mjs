@@ -380,7 +380,7 @@ test('after a core restart or reboot, lanes the core lost are told apart from la
   const row = Object.fromEntries(st.terminals.map(x => [x.lane, x]))
   assert.deepEqual(Object.fromEntries(names.map(n => [n, row[n].next])), {
     gone: 'relaunch-lost', back: 'relaunch-lost', shell: 'relaunch-lost', resumed: 'keep-waiting', exited: 'inspect-exit',
-    killed: 'inspect-exit', signaled: 'relaunch-lost', bashlane: 'read-then-decide' })
+    killed: 'inspect-exit', signaled: 'relaunch-lost', bashlane: 'keep-waiting' })
   assert.deepEqual([row.exited.reason, row.exited.exitCode, row.killed.signal, row.back.keep, row.gone.keep], ['exited', 3, 1, true, false])
   const w = f.ok('wait', ...slug)
   assert.equal(w.event, 'idle')
@@ -388,6 +388,43 @@ test('after a core restart or reboot, lanes the core lost are told apart from la
   assert.deepEqual(w.finished.map(x => [x.lane, x.reason, x.exitCode, x.next]).sort(), [
     ['exited', 'exited', 3, 'inspect-exit'], ['gone', 'stopped_by_restart', null, 'relaunch-lost'],
     ['killed', 'killed', null, 'inspect-exit'], ['signaled', null, null, 'relaunch-lost']])
+})
+
+test('status flags lanes silent past the threshold and reads each lane\'s ULW-RESULT verdict', t => {
+  const f = fixture(t)
+  const names = ['quiet', 'fresh', 'ok', 'failed', 'bare', 'exitok']
+  const lane = {}
+  for (const name of names) {
+    lane[name] = f.ok('dispatch', ...slug, '--lane', name, '--role', 'implement', '--family', 'codex', '--cmd', '["codex","--no-daemon"]', '--task', 'lane ' + name)
+  }
+  const run = f.state().calls.filter(c => c[0] === 'run')[0]
+  assert.ok(run.includes('ulw.root=' + fs.realpathSync(f.repo)))
+  assert.ok(fs.readFileSync(lane.ok.promptPath, 'utf8').includes('ULW-RESULT: DONE|BLOCKED|FAILED'))
+  fs.writeFileSync(lane.ok.reportPath, 'evidence\nULW-RESULT: BLOCKED first try\nmore\nULW-RESULT: DONE all scenarios pass\n')
+  fs.writeFileSync(lane.failed.reportPath, 'ULW-RESULT: FAILED tests red\n')
+  fs.writeFileSync(lane.bare.reportPath, 'no trailer here\n')
+  fs.writeFileSync(lane.exitok.reportPath, 'ULW-RESULT: DONE\n')
+  const db = f.state()
+  const set = (name, fields) => Object.assign(db.terminals.find(x => x.address === lane[name].terminal), fields)
+  set('quiet', { status: null, created_ms: Date.now() - 300000 })
+  set('fresh', { status: null, created_ms: Date.now() - 5000 })
+  set('ok', { status: { state: 'done' } })
+  set('failed', { status: { state: 'idle' } })
+  set('bare', { status: { state: 'done' } })
+  set('exitok', { state: 'finished', reason: 'exited', exit_code: 0, status: null })
+  fs.writeFileSync(f.db, JSON.stringify(db))
+  const st = f.ok('status', ...slug)
+  const row = Object.fromEntries(st.terminals.map(x => [x.lane, x]))
+  assert.deepEqual(Object.fromEntries(names.map(n => [n, row[n].next])), {
+    quiet: 'inspect-silent', fresh: 'keep-waiting', ok: 'verify-result', failed: 'read-then-decide', bare: 'read-report', exitok: 'verify-result' })
+  assert.deepEqual(row.ok.result, { verdict: 'DONE', summary: 'all scenarios pass' })
+  assert.deepEqual(row.exitok.result, { verdict: 'DONE', summary: null })
+  assert.equal(row.bare.result, null)
+  assert.ok(row.quiet.silentForSeconds >= 299)
+  assert.deepEqual(st.attention.map(a => [a.lane, a.next]), [['quiet', 'inspect-silent']])
+  assert.equal(f.ok('status', ...slug, '--cwd', f.repo).attention.length, 1)
+  const loose = f.invoke(['status', ...slug], { HERDR_ORCH_SILENT_SECONDS: '600' })
+  assert.deepEqual(loose.attention, [])
 })
 
 test('inspect and steer preserve screen evidence, refuse blocked terminals, and order intentional overrides', t => {
