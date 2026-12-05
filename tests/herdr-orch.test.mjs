@@ -28,7 +28,7 @@ switch (cmd) {
     if (args.join(' ') !== 'status --json') throw Error('bad server status')
     output = { version: 'test' }; break
   case 'templates':
-    output = { templates: [{ name: 'ulw-astra' }] }; break
+    output = { templates: state.templates ?? [{ name: 'ulw-astra' }] }; break
   case 'run': {
     if (!args.includes('--bg') || !args.includes('--json')) throw Error('not background JSON')
     const labels = Object.fromEntries(args.flatMap((arg, i) => arg === '--label' ? [args[i+1].split('=')] : []))
@@ -93,8 +93,8 @@ switch (cmd) {
     const end = args.indexOf('--')
     const [target, message] = end < 0 ? args : args.slice(end + 1)
     const t = get(target)
-    if ((t.status.state === 'blocked' && !args.includes('--force')) ||
-      (args.includes('--if') && t.status.state !== value('--if'))) process.exit(10)
+    if ((t.status?.state === 'blocked' && !args.includes('--force')) ||
+      (args.includes('--if') && t.status?.state !== value('--if'))) process.exit(10)
     t.message = message; output = { turn: 1, started: true }; break
   }
   case 'kill':
@@ -186,8 +186,8 @@ test('preflight reports runtime, reachable templates, executable availability an
   const outside = f.invoke(['preflight'], { HC_TERMINAL_ID: '', HC_TERMINAL_SOCKET: '', HC_SESSION: '', HERDR_ENV: '', HERDR_PANE_ID: '', HERDR_WORKSPACE_ID: '' })
   assert.equal(outside.runtime, 'hc-outside')
   assert.equal(outside.insideHerdr, false)
-  assert.equal(f.ok('-h').usage.length, 14)
-  assert.equal(f.ok('worktree', 'diff', '--help').usage.length, 14)
+  assert.equal(f.ok('-h').usage.length, 15)
+  assert.equal(f.ok('worktree', 'diff', '--help').usage.length, 15)
   f.error('USAGE', 'unexpected')
 })
 
@@ -425,6 +425,48 @@ test('status flags lanes silent past the threshold and reads each lane\'s ULW-RE
   assert.equal(f.ok('status', ...slug, '--cwd', f.repo).attention.length, 1)
   const loose = f.invoke(['status', ...slug], { HERDR_ORCH_SILENT_SECONDS: '600' })
   assert.deepEqual(loose.attention, [])
+})
+
+test('relaunch resumes a lost lane in place when kept, or as a new generation with its family resume command', t => {
+  const f = fixture(t)
+  const lanes = {
+    codex: ['--cmd', '["codex","--no-daemon","-m","astra"]'], kept: ['--template', 'ulw-astra', '--keep'],
+    claude: ['--cmd', '["claude","--model","opus"]'], tool: ['--cmd', '["mytool"]'], alive: ['--cmd', '["codex","--no-daemon"]'],
+  }
+  const term = {}
+  for (const [name, how] of Object.entries(lanes)) term[name] = f.ok('dispatch', ...slug, '--lane', name, '--role', 'implement', '--family', 'x', ...how, '--task', 'lane ' + name).terminal
+  const db = f.state()
+  db.templates = [{ name: 'ulw-astra', command: 'codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high' }]
+  const set = (name, fields) => Object.assign(db.terminals.find(x => x.address === term[name]), fields)
+  for (const name of ['codex', 'tool']) set(name, { state: 'finished', reason: 'stopped_by_restart', exit_code: null, status: null })
+  set('claude', { state: 'finished', reason: null, exit_code: null, signal: 9, status: null })
+  set('kept', { state: 'live', reason: null, argv: ['/bin/zsh', '-l'], status: null })
+  set('alive', { status: { state: 'working' } })
+  fs.writeFileSync(f.db, JSON.stringify(db))
+  const mark = () => f.state().calls.length
+  let from = mark()
+  const a = f.ok('relaunch', ...slug, '--lane', 'codex')
+  assert.equal(a.mode, 'redispatch')
+  assert.equal(a.dispatchId, 'd2')
+  assert.deepEqual(a.argv, ['codex', '--no-daemon', '-m', 'astra', 'resume', '--last'])
+  let calls = f.state().calls.slice(from)
+  const run = calls.find(c => c[0] === 'run')
+  assert.deepEqual(run.slice(-6), ['codex', '--no-daemon', '-m', 'astra', 'resume', '--last'])
+  assert.ok(calls.some(c => c[0] === 'send' && c.at(-1).includes('codex/d2: read and execute')))
+  const saved = JSON.parse(fs.readFileSync(path.join(f.repo, '.herdr-orch', 'state', 'widgets.json'), 'utf8'))
+  assert.equal(saved.lanes.codex.activeDispatchId, 'd2')
+  assert.ok(fs.readFileSync(a.promptPath, 'utf8').includes('Resuming widgets/codex after its session was lost'))
+  from = mark()
+  const k = f.ok('relaunch', ...slug, '--lane', 'kept')
+  assert.deepEqual([k.mode, k.terminal, k.dispatchId], ['in-place', term.kept, 'd1'])
+  calls = f.state().calls.slice(from).filter(c => c[0] === 'send')
+  assert.deepEqual(calls.map(c => c.at(-1).split(' ').slice(0, 3).join(' ')), ['codex --no-daemon -m', 'Resuming widgets/kept after'])
+  assert.ok(calls[0].at(-1).endsWith('model_reasoning_effort=high resume --last'))
+  assert.deepEqual(f.ok('relaunch', ...slug, '--lane', 'claude').argv, ['claude', '--model', 'opus', '--continue'])
+  f.error('NO_RESUME', 'relaunch', ...slug, '--lane', 'tool')
+  assert.deepEqual(f.ok('relaunch', ...slug, '--lane', 'tool', '--cmd', '["mytool","--resume"]').argv, ['mytool', '--resume'])
+  f.error('NOT_LOST', 'relaunch', ...slug, '--lane', 'alive')
+  f.error('NO_LANE', 'relaunch', ...slug, '--lane', 'nobody')
 })
 
 test('inspect and steer preserve screen evidence, refuse blocked terminals, and order intentional overrides', t => {

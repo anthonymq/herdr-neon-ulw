@@ -57,6 +57,7 @@ hc run --bg --keep --outlive-parent --name neon --cwd <repo> agy --model gemini-
 | Templates | `hc templates --json` → `{templates:[{name,description,command,error}]}` |
 | List terminals | `hc ls [--all] [--label ulw.slug=<slug>] [--table] [--json]` |
 | One terminal | `hc get <t> --json` → `state`, `status` (OSC 7501), `foreground.cwd`, `first_message`, `labels`, `exit_code` |
+| Relaunch lost lane | `node scripts/herdr-orch.mjs relaunch --slug <slug> --lane <lane> [--cmd JSON] [--message TEXT]` → `mode: in-place` (kept shell) or `redispatch` (new generation) |
 | Lanes' 7501 | `node scripts/herdr-orch.mjs status --slug <slug>` → per lane `report` (`state`, `kind`, `msg`, `title`, `progress`, `app`), `counts`, and `attention` (blocked/error lanes with `next`) |
 | Start agent | `hc run --bg --name <name> --cwd <dir> [--on <m>] [--label K=V]... [--no-notify] [--outlive-parent] [--keep] [--rm] <template\|cmd> [task]` |
 | Read screen | `hc read <t> --lines <N>` (ANSI-stripped; `--lines 0` = visible screen only) |

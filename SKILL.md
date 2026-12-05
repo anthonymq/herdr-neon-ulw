@@ -165,8 +165,10 @@ Before dispatching any writer on a non-trivial task:
   - `inspect-exit` (program ended: `reason: exited` with `exitCode`, or killed) → `inspect`; repair or redispatch.
   - `relaunch-lost` (the core lost it: a core restart or reboot, `reason: stopped_by_restart`, or death by signal) → nothing
     re-runs on its own. Kept lane (`keep: true`, back as a shell at the same address): type the agent's resume command
-    there (`hc send <t> "codex --no-daemon resume --last"`, `claude -c`, `agy --conversation=<id>`). Otherwise dispatch a
-    new generation in the same worktree with that resume command as `--cmd`. `wait` lists these lanes under `lost`.
+    there. Otherwise a new generation must start in the same worktree. `node scripts/herdr-orch.mjs relaunch --slug <slug> --lane <lane>`
+    does either: the family's resume command (`codex … resume --last`, `claude … --continue`, `agy … --continue`; a template lane keeps
+    its template's models and flags) plus a resume note pointing at the brief and report. It refuses a lane that is not lost (`NOT_LOST`)
+    and an unknown agent (`NO_RESUME`: pass `--cmd` with its resume command). `wait` lists these lanes under `lost`.
   - `keep-waiting` (still working, or too young to have reported) → nothing; `otherChildren` names helpers outside the slug that stopped.
 - `event: idle` → no child is working: settle `finished` and `attention`, then merge, repair or redispatch.
 - `event: timeout` (180 s) → **proactive monitoring check-in**, then a new wait:
