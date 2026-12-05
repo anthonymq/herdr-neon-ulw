@@ -240,6 +240,9 @@ node scripts/herdr-orch.mjs teardown --slug SLUG [--keep-worktrees] [--cwd DIR]
 Run the test suite locally:
 ```bash
 node --test tests/herdr-orch.test.mjs
+# Live end-to-end run against a scratch herdr-core (its own HC_SESSION and XDG dirs, never yours): blocked/error/exit wakes,
+# respond, a silent lane, a timeout, a simulated reboot, resume and relaunch. Needs hc, bash and git; takes about a minute.
+HERDR_ORCH_LIVE=1 node --test tests/herdr-orch.live.test.mjs
 ```
 
 </details>

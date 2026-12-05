@@ -815,7 +815,7 @@ function status(ctx, o, state) {
     const paths = entry ? receiptPaths(ctx, o.slug, lane, dispatchId) : {}
     return {
       terminal, name: t.name, lane, dispatchId, role: t.labels['ulw.role'], family: t.labels['ulw.family'],
-      active, stale: !active, state: t.state, reason: t.reason ?? null, exitCode: t.exit_code ?? null, signal: t.signal ?? null,
+      active, stale: !active, parent: t.parent ?? null, machine: terminal.includes('/') ? terminal.split('/')[0] : null, state: t.state, reason: t.reason ?? null, exitCode: t.exit_code ?? null, signal: t.signal ?? null,
       keep: Boolean(t.keep), recovered: recovered(t, entry), status: t.status, report: osc7501(t.status), cwd: t.foreground?.cwd ?? t.cwd,
       silentForSeconds: t.state === 'live' && !osc7501(t.status) && t.created_ms ? Math.max(0, Math.floor((Date.now() - t.created_ms) / 1000)) : null,
       ...paths, reportExists: Boolean(paths.reportPath && fs.existsSync(paths.reportPath)), result: resultOf(paths.reportPath),

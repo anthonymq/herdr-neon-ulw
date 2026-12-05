@@ -40,7 +40,7 @@ switch (cmd) {
     const unsubmitted = promptBody.includes('UNSUBMITTED_DRAFT')
     const failSpawn = promptBody.includes('FAIL_AFTER_SPAWN')
     const cwd = args.includes('--cwd') ? value('--cwd') : null
-    const terminal = { address, name: value('--name'), labels, cwd, state: 'live', turn: 0, keep: args.includes('--keep'),
+    const terminal = { address, name: value('--name'), labels, cwd, state: 'live', turn: 0, keep: args.includes('--keep'), parent: process.env.HC_TERMINAL_ID ?? null,
       status: { state: blocked ? 'blocked' : 'idle' }, foreground: { cwd },
       draftScreen: unsubmitted ? '> [Pasted Content 14621 chars] ' + args.at(-1) : null,
       first_message: blocked ? { sent: false, reason: 'startup_timeout' } : (unsubmitted ? { sent: true, started: false } : null) }
@@ -419,6 +419,7 @@ test('status flags lanes silent past the threshold and reads each lane\'s ULW-RE
   assert.deepEqual(Object.fromEntries(names.map(n => [n, row[n].next])), {
     quiet: 'inspect-silent', fresh: 'keep-waiting', ok: 'verify-result', failed: 'read-then-decide', bare: 'read-report', exitok: 'verify-result' })
   assert.deepEqual(row.ok.result, { verdict: 'DONE', summary: 'all scenarios pass' })
+  assert.deepEqual([row.ok.parent, row.ok.machine], ['tparent', null])
   assert.deepEqual(row.exitok.result, { verdict: 'DONE', summary: null })
   assert.equal(row.bare.result, null)
   assert.ok(row.quiet.silentForSeconds >= 299)
