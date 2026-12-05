@@ -10,7 +10,7 @@ const usage = [
   'worktree create --slug SLUG --lane LANE [--base REF] [--cwd DIR]',
   'worktree diff --slug SLUG --lane LANE [--owned PATHS] [--cwd DIR]',
   'worktree cleanup --slug SLUG [--lane LANE] [--cwd DIR]',
-  'dispatch --slug SLUG --lane LANE --role ROLE --family FAMILY (--template NAME | --cmd JSON_ARGV) (--task TEXT | --brief-file FILE) [--name NAME] [--cwd DIR] [--worktree PATH] [--on MACHINE] [--no-notify]',
+  'dispatch --slug SLUG --lane LANE --role ROLE --family FAMILY (--template NAME | --cmd JSON_ARGV) (--task TEXT | --brief-file FILE) [--name NAME] [--cwd DIR] [--worktree PATH] [--on MACHINE] [--no-notify] [--keep]',
   'repair --slug SLUG --lane LANE (--message TEXT | --message-file FILE) [--terminal ADDRESS] [--if working|idle] [--interrupt] [--force] [--cwd DIR]',
   'status --slug SLUG [--cwd DIR]',
   'wait --slug SLUG [--timeout SECONDS] [--cwd DIR]',
@@ -21,7 +21,7 @@ const usage = [
   'install-hooks [--dest FILE] [--force]',
   'teardown --slug SLUG [--keep-worktrees] [--cwd DIR]',
 ]
-const switches = new Set(['no-notify', 'interrupt', 'force', 'keep-worktrees'])
+const switches = new Set(['no-notify', 'keep', 'interrupt', 'force', 'keep-worktrees'])
 const identifier = /^[a-z0-9][a-z0-9_-]{0,31}$/
 const hcBin = process.env.HERDR_ORCH_HC_BIN || 'hc'
 const herdrBin = process.env.HERDR_ORCH_HERDR_BIN || 'herdr'
@@ -404,10 +404,12 @@ function prepareDispatch(ctx, o, state, argv, task) {
   if (cwd) args.push('--cwd', cwd)
   if (o.on) args.push('--on', o.on)
   if (o['no-notify']) args.push('--no-notify')
+  // A kept lane survives a core restart or reboot as a shell at the same address (hc never reruns its task).
+  if (o.keep) args.push('--keep')
   for (const [k, v] of Object.entries({ slug, lane, role, dispatch: dispatchId, family, repo: ctx.repoId })) {
     args.push('--label', 'ulw.' + k + '=' + v)
   }
-  const entry = { dispatchId, name, cwd, role, family, machine: o.on, launcherPid: process.pid, phase: 'launching', reportPath, reviewPath, promptPath, launchMessage }
+  const entry = { dispatchId, name, cwd, role, family, machine: o.on, keep: Boolean(o.keep), command: argv, launcherPid: process.pid, phase: 'launching', reportPath, reviewPath, promptPath, launchMessage }
   history.push(entry)
   // Reserve before spawning. Even an ambiguous launch or process failure must
   // not reuse a generation already printed on a live terminal.
@@ -644,9 +646,28 @@ function attentionOf(t) {
   return null
 }
 
+// A lane the core lost rather than one that ended: a core restart or reboot stops every program
+// (`stopped_by_restart`, no exit code), and a death by signal is loss too. An explicit kill is not.
+function lost(t) {
+  if (t.state === 'finished') return t.reason === 'stopped_by_restart' || (t.exitCode == null && t.reason !== 'killed' && t.reason !== 'exited')
+  return t.recovered
+}
+
+// A kept lane comes back from a loss as the user's login shell at the same address: hc rewrites its argv to that
+// shell and, once the shell is up, clears `reason`. Its agent is gone until someone resumes it there.
+const SHELLS = new Set(['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'nu', 'pwsh', 'powershell', 'cmd'])
+function recovered(t, entry) {
+  if (!t.keep || t.state !== 'live' || osc7501(t.status)) return false
+  if (t.reason === 'stopped_by_restart') return true
+  const argv = t.argv ?? []
+  const shell = SHELLS.has(path.basename(String(argv[0] ?? '')).replace(/\.exe$/i, '').toLowerCase())
+  return shell && JSON.stringify(argv) !== JSON.stringify(entry?.command ?? null)
+}
+
 // The orchestrator's next step for any lane: attention first, then what its state leaves to do.
 function nextOf(t) {
   if (!t.active) return 'stale'
+  if (lost(t)) return 'relaunch-lost'
   if (t.state === 'finished') return 'inspect-exit'
   const urgent = attentionOf(t)
   if (urgent) return urgent
@@ -666,7 +687,8 @@ function status(ctx, o, state) {
     const paths = entry ? receiptPaths(ctx, o.slug, lane, dispatchId) : {}
     return {
       terminal, name: t.name, lane, dispatchId, role: t.labels['ulw.role'], family: t.labels['ulw.family'],
-      active, stale: !active, state: t.state, status: t.status, report: osc7501(t.status), cwd: t.foreground?.cwd ?? t.cwd,
+      active, stale: !active, state: t.state, reason: t.reason ?? null, exitCode: t.exit_code ?? null, signal: t.signal ?? null,
+      keep: Boolean(t.keep), recovered: recovered(t, entry), status: t.status, report: osc7501(t.status), cwd: t.foreground?.cwd ?? t.cwd,
       ...paths, reportExists: Boolean(paths.reportPath && fs.existsSync(paths.reportPath)),
       reviewExists: Boolean(paths.reviewPath && fs.existsSync(paths.reviewPath)),
     }
@@ -707,7 +729,9 @@ function waitLanes(ctx, o) {
     // Helpers outside this slug (checks, servers) that stopped: not lanes, but the wake was theirs.
     otherChildren: stopped.filter(a => !woke.some(t => t.terminal === a)),
     attention: snapshot.attention, counts: snapshot.counts,
-    finished: snapshot.terminals.filter(t => t.active && t.state === 'finished').map(t => ({ terminal: t.terminal, lane: t.lane, dispatchId: t.dispatchId, next: t.next })),
+    finished: snapshot.terminals.filter(t => t.active && t.state === 'finished').map(t => ({ terminal: t.terminal, lane: t.lane, dispatchId: t.dispatchId, reason: t.reason, exitCode: t.exitCode, next: t.next })),
+    // Lanes the core lost (a restart or reboot), finished or back as a kept shell: resume or redispatch them.
+    lost: snapshot.terminals.filter(t => t.next === 'relaunch-lost').map(t => ({ terminal: t.terminal, lane: t.lane, dispatchId: t.dispatchId, state: t.state, keep: t.keep, reason: t.reason })),
   }
 }
 

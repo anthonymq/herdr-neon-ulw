@@ -94,6 +94,9 @@ Errors are `{error: {kind, message, hint}}` on stderr.
   program's own; **never guess status from screen text**. `hc get` keeps the whole record (`msg`/`title` decoded);
   `hc ls` rows carry only the `state` word, so read a lane's `kind` and `msg` through `hc get` or `herdr-orch.mjs status`. Plain programs (shells, builds) report none, so
   `hc wait <t>` waits for exit.
+- **After a core restart or reboot** every program has stopped: lanes report `reason: stopped_by_restart` (finished, no exit
+  code), and kept ones are live again as a bare shell at the same address. `herdr-orch.mjs status`/`wait` mark both
+  `next: relaunch-lost` (with `reason`, `exitCode`, `signal`, `keep` on each lane) so they are never mistaken for real exits.
 - **OSC 7577** = the program's resume command. `--keep` / `hc keep <t>` uses it to bring a lost terminal back
   in place (signal death or host loss); ordinary exits and `hc kill` stay final. Windows resume requires PowerShell
   and an unelevated core.

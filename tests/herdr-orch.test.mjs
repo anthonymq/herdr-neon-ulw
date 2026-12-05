@@ -40,7 +40,7 @@ switch (cmd) {
     const unsubmitted = promptBody.includes('UNSUBMITTED_DRAFT')
     const failSpawn = promptBody.includes('FAIL_AFTER_SPAWN')
     const cwd = args.includes('--cwd') ? value('--cwd') : null
-    const terminal = { address, name: value('--name'), labels, cwd, state: 'live', turn: 0,
+    const terminal = { address, name: value('--name'), labels, cwd, state: 'live', turn: 0, keep: args.includes('--keep'),
       status: { state: blocked ? 'blocked' : 'idle' }, foreground: { cwd },
       draftScreen: unsubmitted ? '> [Pasted Content 14621 chars] ' + args.at(-1) : null,
       first_message: blocked ? { sent: false, reason: 'startup_timeout' } : (unsubmitted ? { sent: true, started: false } : null) }
@@ -313,7 +313,7 @@ test('wait makes one hc wait and names each woken lane with its 7501 record and 
   }
   const db = f.state()
   for (const [name, status] of Object.entries(lanes)) db.terminals.find(x => x.address === terminal[name]).status = status
-  db.terminals.find(x => x.address === terminal.quit).state = 'finished'
+  Object.assign(db.terminals.find(x => x.address === terminal.quit), { state: 'finished', reason: 'exited', exit_code: 3 })
   // hc names the lanes that stopped (nested under a helper here) but not why; an exited child is not named.
   db.waitResponse = { reason: 'children', ended: true, children: [
     { terminal: terminal.gate, ended: true, status: 'blocked', children: [] },
@@ -345,6 +345,49 @@ test('wait makes one hc wait and names each woken lane with its 7501 record and 
   assert.deepEqual(idle.attention.map(a => a.lane).sort(), ['crash', 'gate'])
   assert.deepEqual(f.state().calls.filter(c => c[0] === 'wait').at(-1), ['wait', '--children', 'any', '--json'])
   for (const bad of ['0', 'abc', '-5']) f.error('USAGE', 'wait', ...slug, '--timeout', bad)
+})
+
+test('after a core restart or reboot, lanes the core lost are told apart from lanes that exited', t => {
+  const f = fixture(t)
+  const names = ['gone', 'back', 'shell', 'resumed', 'exited', 'killed', 'signaled', 'bashlane']
+  const terminal = {}
+  for (const name of names) {
+    terminal[name] = f.ok('dispatch', ...slug, '--lane', name, '--role', 'implement', '--family', 'codex',
+      '--cmd', name === 'bashlane' ? '["bash","-lc","make check"]' : '["codex","--no-daemon"]', '--task', 'lane ' + name,
+      ...(['back', 'shell', 'resumed', 'bashlane'].includes(name) ? ['--keep'] : [])).terminal
+  }
+  const runs = f.state().calls.filter(c => c[0] === 'run')
+  assert.deepEqual(runs.map(r => r.includes('--keep')), [false, true, true, true, false, false, false, true])
+  const saved = JSON.parse(fs.readFileSync(path.join(f.repo, '.herdr-orch', 'state', 'widgets.json'), 'utf8'))
+  assert.equal(saved.lanes.back.dispatches[0].keep, true)
+  assert.deepEqual(saved.lanes.bashlane.dispatches[0].command, ['bash', '-lc', 'make check'])
+  assert.equal(saved.lanes.gone.dispatches[0].keep, false)
+  // What hc reports after the restart (reasons as a real core gives them).
+  const db = f.state()
+  const set = (name, fields) => Object.assign(db.terminals.find(x => x.address === terminal[name]), fields)
+  set('gone', { state: 'finished', reason: 'stopped_by_restart', exit_code: null, signal: null, status: null })
+  // A kept lane mid-recovery still says stopped_by_restart; once its shell is up hc clears the reason and its argv is that shell.
+  set('back', { state: 'live', reason: 'stopped_by_restart', status: null })
+  set('shell', { state: 'live', reason: null, argv: ['/bin/zsh', '-l'], status: null })
+  set('bashlane', { state: 'live', reason: null, argv: ['bash', '-lc', 'make check'], status: null })
+  set('resumed', { state: 'live', reason: 'stopped_by_restart', status: { state: 'working' } })
+  set('exited', { state: 'finished', reason: 'exited', exit_code: 3, signal: null, status: null })
+  set('killed', { state: 'finished', reason: 'killed', exit_code: null, signal: 1, status: null })
+  set('signaled', { state: 'finished', reason: null, exit_code: null, signal: 9, status: null })
+  db.waitResponse = { reason: 'children', ended: true, children: [] }
+  fs.writeFileSync(f.db, JSON.stringify(db))
+  const st = f.ok('status', ...slug)
+  const row = Object.fromEntries(st.terminals.map(x => [x.lane, x]))
+  assert.deepEqual(Object.fromEntries(names.map(n => [n, row[n].next])), {
+    gone: 'relaunch-lost', back: 'relaunch-lost', shell: 'relaunch-lost', resumed: 'keep-waiting', exited: 'inspect-exit',
+    killed: 'inspect-exit', signaled: 'relaunch-lost', bashlane: 'read-then-decide' })
+  assert.deepEqual([row.exited.reason, row.exited.exitCode, row.killed.signal, row.back.keep, row.gone.keep], ['exited', 3, 1, true, false])
+  const w = f.ok('wait', ...slug)
+  assert.equal(w.event, 'idle')
+  assert.deepEqual(w.lost.map(x => [x.lane, x.state, x.keep]).sort(), [['back', 'live', true], ['gone', 'finished', false], ['shell', 'live', true], ['signaled', 'finished', false]])
+  assert.deepEqual(w.finished.map(x => [x.lane, x.reason, x.exitCode, x.next]).sort(), [
+    ['exited', 'exited', 3, 'inspect-exit'], ['gone', 'stopped_by_restart', null, 'relaunch-lost'],
+    ['killed', 'killed', null, 'inspect-exit'], ['signaled', null, null, 'relaunch-lost']])
 })
 
 test('inspect and steer preserve screen evidence, refuse blocked terminals, and order intentional overrides', t => {

@@ -160,7 +160,11 @@ Before dispatching any writer on a non-trivial task:
   - `deny-or-surface` (permission) / `answer-or-surface` (question) → **Blocked safety** below.
   - `read-then-decide` (error, or a block with no kind) → `inspect`, then repair in the same terminal or redispatch.
   - `read-report` (turn ended: done or idle) → read the active report file, update the ledger tag, verify.
-  - `inspect-exit` (program ended) → `hc get <t>` for `exit_code` + `inspect`; resume or redispatch.
+  - `inspect-exit` (program ended: `reason: exited` with `exitCode`, or killed) → `inspect`; repair or redispatch.
+  - `relaunch-lost` (the core lost it: a core restart or reboot, `reason: stopped_by_restart`, or death by signal) → nothing
+    re-runs on its own. Kept lane (`keep: true`, back as a shell at the same address): type the agent's resume command
+    there (`hc send <t> "codex --no-daemon resume --last"`, `claude -c`, `agy --conversation=<id>`). Otherwise dispatch a
+    new generation in the same worktree with that resume command as `--cmd`. `wait` lists these lanes under `lost`.
   - `keep-waiting` (still working) → nothing; `otherChildren` names helpers outside the slug that stopped.
 - `event: idle` → no child is working: settle `finished` and `attention`, then merge, repair or redispatch.
 - `event: timeout` (180 s) → **proactive monitoring check-in**, then a new wait:
@@ -180,7 +184,7 @@ Before dispatching any writer on a non-trivial task:
 - When an implementer fails verification or review, run `node scripts/herdr-orch.mjs repair --slug <slug> --lane <lane> --message-file <fix brief> [--if idle] [--interrupt]` (raw: advance state `d1 → d2`, `hc label <t> ulw.dispatch=d2`, then `hc send <t> --if idle "<fix>"`). It atomically reserves the new dispatch ID, relabels the live terminal so `status` fencing stays in sync, creates fresh report paths, and delivers the delta fix to the **same terminal** — keeping the agent's session, prompt cache, and file knowledge warm.
 - Escalate model/effort mid-session with the CLI's own `/model` (Claude, Codex) or reset polluted context with `/clear` (Claude) / `/new` (Codex); otherwise relaunch with the resume flag (`claude -r <id>`, `codex --no-daemon resume <id>`).
 - **Two-miss circuit breaker:** After **2 failed dispatches** by a lane on the same issue, change the slice boundary or swap/escalate the specialist instead of sending a longer prompt.
-- Lost terminal (`exit` with signal, host loss): `hc keep <t>` if launched with `--keep`; otherwise relaunch with the resume flag in the same worktree as a new dispatch.
+- Lost terminal (core restart, reboot, signal death; `next: relaunch-lost`): a lane started with `dispatch --keep` is back as a shell at the same address, so type the resume command there; otherwise relaunch with the resume flag in the same worktree as a new dispatch. After a reboot, run `status` first: every lane the reboot stopped shows `relaunch-lost`, while lanes that had already exited keep `inspect-exit` and their `exitCode`.
 
 ## 6. Integration, Claim-Receipt & Bounded Review Gates
 
@@ -219,7 +223,7 @@ Not done until **every** item holds:
 
 Deliver: (1) what changed, (2) scenario + check proof with certainty (`verified`), (3) any autonomous rulings made, (4) every lane's terminal address and name (the user can Ctrl/Cmd-click `t7` to peek while it lives), and (5) separate follow-ups.
 
-**Durable escalation:** If a multi-stage run must proceed unattended for hours or survive window closes and core restarts, run Neon itself as a kept, parent-independent terminal (`hc run --bg --keep --outlive-parent --name neon-<slug> agy --model gemini-4-neon-high -i "/herdr-neon-ulw <task>"`), launch long-lived lanes with `--keep`, and rely on the ledger + state file + labels as the resume point after any recovery.
+**Durable escalation:** If a multi-stage run must proceed unattended for hours or survive window closes and core restarts, run Neon itself as a kept, parent-independent terminal (`hc run --bg --keep --outlive-parent --name neon-<slug> agy --model gemini-4-neon-high -i "/herdr-neon-ulw <task>"`), launch long-lived lanes with `dispatch --keep`, and rely on the ledger + state file + labels as the resume point after any recovery.
 
 ## 8. When Not to Orchestrate
 
