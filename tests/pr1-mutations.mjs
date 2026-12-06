@@ -7,6 +7,7 @@ const root = new URL('../', import.meta.url)
 const mutations = [
   ['result adjacency', 'scripts/lib/lane-state.mjs', '(?:[ \\t]+(.*)|$)', '[\\s:—-]*(.*)', 'result trailers'],
   ['result alternatives', 'scripts/lib/lane-state.mjs', '(?:[ \\t]+(.*)|$)', '\\b[ \\t]*(.*)', 'result trailers'],
+  ['result CRLF', 'scripts/lib/lane-state.mjs', '(?:[ \\t]+(.*)|$)', '(?:[ \\t]+(.*)|(?=\\n))', 'result trailers'],
   ['silent validation', 'scripts/lib/lane-state.mjs', "!/^[1-9]\\d*$/.test(value) || !Number.isSafeInteger(Number(value))", 'false', 'silent threshold'],
   ['recovery shell commands', 'scripts/lib/lane-state.mjs', "argv.slice(1).every(arg => ['-l', '--login', '-NoLogo', '-NoProfile'].includes(arg))", 'true', 'after a core restart'],
   ['known loss reasons', 'scripts/lib/lane-state.mjs', "(t.reason === 'exited' && t.exitCode == null && Number(t.signal) > 0)", "(t.exitCode == null && t.reason !== 'killed')", 'classification preserves'],
@@ -36,6 +37,7 @@ const mutations = [
   ['message misuse', 'scripts/herdr-orch.mjs', "if ('message' in o && mode !== 'deny')", 'if (false)', 'respond rejects multiline'],
   ['answer next', 'scripts/herdr-orch.mjs', "row.terminal, answer]), next: 'keep-waiting'", 'row.terminal, answer])', 'respond applies'],
   ['deny next', 'scripts/herdr-orch.mjs', "keys, steered, next: 'keep-waiting'", "keys, steered, next: 'steer'", 'respond refuses unlabeled'],
+  ['review result directive', 'scripts/herdr-orch.mjs', "role !== 'review' ?", 'true ?', 'review dispatch omits'],
 ]
 
 let failures = 0

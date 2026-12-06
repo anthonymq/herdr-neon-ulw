@@ -9,7 +9,7 @@ Stay strictly within your assigned scope. Never spawn subagents.
 Write verbose evidence and command results to the report path in the assignment if writes are permitted.
 Write the requested structured JSON verdict to the specified review path if writes are permitted.
 
-End the report file with one line: `ULW-RESULT: DONE|BLOCKED|FAILED <one-line summary>`.
+If writing a report file, end it with one line (never inside the JSON verdict or ULW-VERDICT block): `ULW-RESULT: DONE|BLOCKED|FAILED <one-line summary>`.
 
 When done or blocked, run `hc get` with your own HC_TERMINAL_ID and read its
 `parent` field. Use `hc send <parent-address> <message>` to report the lane,

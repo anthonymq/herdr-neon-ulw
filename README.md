@@ -224,10 +224,15 @@ node scripts/herdr-orch.mjs worktree diff --slug SLUG --lane LANE [--owned PATHS
 node scripts/herdr-orch.mjs worktree cleanup --slug SLUG [--lane LANE] [--cwd DIR]
 node scripts/herdr-orch.mjs dispatch --slug SLUG --lane LANE --role ROLE --family FAMILY \
   (--template NAME | --cmd JSON_ARGV) (--task TEXT | --brief-file FILE) \
-  [--name NAME] [--cwd DIR] [--worktree PATH] [--on MACHINE] [--no-notify]
+  [--name NAME] [--cwd DIR] [--worktree PATH] [--on MACHINE] [--no-notify] [--keep]
 node scripts/herdr-orch.mjs repair --slug SLUG --lane LANE (--message TEXT | --message-file FILE) \
   [--terminal ADDRESS] [--if working|idle] [--interrupt] [--force] [--cwd DIR]
 node scripts/herdr-orch.mjs status --slug SLUG [--cwd DIR]
+node scripts/herdr-orch.mjs wait --slug SLUG [--timeout SECONDS] [--cwd DIR]
+node scripts/herdr-orch.mjs relaunch --slug SLUG --lane LANE [--cmd JSON_ARGV] [--message TEXT] [--cwd DIR]
+node scripts/herdr-orch.mjs respond --slug SLUG --lane LANE \
+  (--surface | --deny [--message TEXT] | --answer TEXT) [--cwd DIR]
+node scripts/herdr-orch.mjs resume --slug SLUG [--cwd DIR]
 node scripts/herdr-orch.mjs inspect --terminal ADDRESS [--lines N]
 node scripts/herdr-orch.mjs steer --terminal ADDRESS (--message TEXT | --message-file FILE) \
   [--if working|idle] [--interrupt] [--force]
@@ -237,12 +242,21 @@ node scripts/herdr-orch.mjs install-hooks [--dest FILE] [--force]
 node scripts/herdr-orch.mjs teardown --slug SLUG [--keep-worktrees] [--cwd DIR]
 ```
 
+After a restart or reboot, run `resume` first. `status`, `wait`, `resume`, and `relaunch` use the same lane classification. `wait.lost` and `resume.lost` contain lane objects, including gone active terminals. A completed report remains `verify-result` across pruning; a non-zero exit code requires `inspect-exit`. An unavailable remote machine requires `inspect-unavailable`.
+
+`relaunch` reserves recovery under the state lock and refuses repeats while pending. It preserves the base command, template, and `--keep` through repair and repeated reboots. Implicit `resume --last` / `--continue` requires a lane-exclusive registered worktree; otherwise provide `--cmd` with the intended session. Only confirmed POSIX shells accept in-place relaunch; other shells redispatch. Resume notes are gated on an idle agent report.
+
+`respond --deny` only handles permission/question blocks; auth and unlabeled blocks require user attention or inspection. `--answer` accepts a single line and rechecks kind/message/turn immediately before sending. `--message` belongs only to `--deny`. Successful responses return `next: keep-waiting`. `HERDR_ORCH_SILENT_SECONDS` must be a positive integer (default 120).
+
 Run the test suite locally:
 ```bash
 node --test tests/herdr-orch.test.mjs
 # Live end-to-end run against a scratch herdr-core (its own HC_SESSION and XDG dirs, never yours): blocked/error/exit wakes,
 # respond, a silent lane, a timeout, a simulated reboot, resume and relaunch. Needs hc, bash and git; takes about a minute.
 HERDR_ORCH_LIVE=1 node --test tests/herdr-orch.live.test.mjs
+# Serial mutation proofs: temporarily edits each production owner and restores it.
+# Do not run alongside another test command or editor.
+node tests/pr1-mutations.mjs
 ```
 
 </details>
@@ -270,9 +284,14 @@ herdr-neon-ulw/
 │   └── ulw-hydrogen.md              # Antigravity Hydrogen (medium)
 ├── scripts/
 │   ├── herdr-orch.mjs               # Zero-dep cross-platform helper over hc + git (worktrees, fencing, teardown)
+│   ├── lib/
+│   │   ├── lane-state.mjs           # Shared OSC/result/recovery classification and launch metadata
+│   │   └── launch.mjs               # Quote-aware template commands and idempotent resume argv
 │   └── ulw-stop-hook.mjs            # Optional agy Stop hook enforcing OmO-style completion before idle stop
 ├── tests/
-│   └── herdr-orch.test.mjs          # Node built-in integration tests against real git worktrees + fake hc shim
+│   ├── herdr-orch.test.mjs          # Node built-in integration tests against real git worktrees + fake hc shim
+│   ├── herdr-orch.live.test.mjs     # Opt-in scratch herdr-core lifecycle test, isolated HC_SESSION and XDG dirs
+│   └── pr1-mutations.mjs            # Serial mutation evidence for regression tests
 ├── assets/
 │   └── icon.svg
 ├── LICENSE                          # MIT License

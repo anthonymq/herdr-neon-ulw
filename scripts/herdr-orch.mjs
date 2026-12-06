@@ -393,7 +393,7 @@ function prepareDispatch(ctx, o, state, argv, task) {
     'Write detailed evidence to ' + reportPath + '.',
     'If assigned a structured review, write the verdict to ' + reviewPath + '.',
     ...(o.on ? ['These artifact paths are on the orchestrator machine. Use the shared filesystem or hc file write on the parent machine.'] : []),
-    'End the report file with one line the orchestrator parses: ULW-RESULT: DONE|BLOCKED|FAILED <one-line summary>.',
+    ...(role !== 'review' ? ['End the report file with one line the orchestrator parses: ULW-RESULT: DONE|BLOCKED|FAILED <one-line summary>.'] : []),
     'When finished or blocked, report back via ' + reportTarget + '. Include the assignment ID and artifact path.',
     '', expandedTask,
   ].join('\n')

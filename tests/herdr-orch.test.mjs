@@ -707,9 +707,19 @@ test('result trailers keep adjacent verdicts separate and reject echoed alternat
     ['ULW-RESULT:\tDONE\tpassed\n', { verdict: 'DONE', summary: 'passed' }],
     ['ULW-RESULT:\nDONE fixed\n', null],
     ['ULW-RESULT: DONE\n', { verdict: 'DONE', summary: null }],
+    ['ULW-RESULT: DONE\r\n', { verdict: 'DONE', summary: null }],
   ]) {
     fs.writeFileSync(a.reportPath, body)
     assert.deepEqual(f.ok('status', ...slug).terminals.find(x => x.active).result, expected, body)
+  }
+})
+
+test('review dispatch omits the machine result directive while implement dispatch keeps it', t => {
+  const f = fixture(t)
+  for (const role of ['review', 'implement']) {
+    const r = f.ok('dispatch', ...slug, '--lane', role, '--role', role, '--family', 'x',
+      '--cmd', '["codex","--no-daemon"]', '--task', 'Do the assigned role.')
+    assert.equal(fs.readFileSync(r.promptPath, 'utf8').includes('ULW-RESULT:'), role === 'implement')
   }
 })
 
