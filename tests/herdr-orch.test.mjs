@@ -63,6 +63,7 @@ switch (cmd) {
   case 'get':
     output = get(args[0])
     if (output?.getReports?.length) output.status = output.getReports.shift()
+    if (output?.getTurns?.length) output.turn = output.getTurns.shift()
     break
   case 'keys': {
     const t = get(args[0])
@@ -618,6 +619,7 @@ test('respond applies the blocked safety: surface any block, deny and re-steer, 
   assert.deepEqual(typed(), [])
   typed = since()
   const q = f.ok('respond', ...slug, '--lane', 'ask', '--answer', 'src/x.rs only')
+  assert.equal(q.next, 'keep-waiting')
   assert.deepEqual(typed(), [['send', '--json', '--force', '--', term.ask, 'src/x.rs only']])
   typed = since()
   const d = f.ok('respond', ...slug, '--lane', 'perm', '--deny', '--message', 'Stay in your owned paths; do not delete build/.')
@@ -626,6 +628,49 @@ test('respond applies the blocked safety: surface any block, deny and re-steer, 
   f.error('NOT_BLOCKED', 'respond', ...slug, '--lane', 'busy', '--deny')
   f.error('USAGE', 'respond', ...slug, '--lane', 'perm', '--deny', '--surface')
   f.error('USAGE', 'respond', ...slug, '--lane', 'perm')
+})
+
+test('respond refuses unlabeled denial without typing and denies labeled questions consistently', t => {
+  const f = fixture(t)
+  const a = f.ok(...assign, '--cmd', '["codex","--no-daemon"]', '--task', 'run')
+  updateTerminal(f, a.terminal, { status: { state: 'blocked', msg: 'confirm sign in' } })
+  f.error('INSPECT_REQUIRED', 'respond', ...lane, '--deny')
+  assert.equal(f.state().calls.some(c => ['keys', 'send'].includes(c[0])), false)
+  updateTerminal(f, a.terminal, { status: { state: 'blocked', kind: 'question', msg: 'which file?' } })
+  assert.equal(f.ok('respond', ...lane, '--deny').next, 'keep-waiting')
+})
+
+test('respond rechecks question kind message turn and state immediately before answering', t => {
+  const f = fixture(t)
+  const a = f.ok(...assign, '--cmd', '["codex","--no-daemon"]', '--task', 'run')
+  const question = { state: 'blocked', kind: 'question', msg: 'which file?' }
+  for (const changed of [
+    { ...question, kind: 'permission' },
+    { ...question, msg: 'which password?' },
+    { state: 'idle' },
+  ]) {
+    updateTerminal(f, a.terminal, { status: question, getReports: [question, changed] })
+    f.error('BLOCK_CHANGED', 'respond', ...lane, '--answer', 'src/x.rs')
+  }
+  // The fake emits real get shapes with a newer turn between the two reads.
+  const db = f.state()
+  const terminal = db.terminals.find(t => t.address === a.terminal)
+  terminal.status = question
+  terminal.getReports = [question, question]
+  terminal.getTurns = [0, 1]
+  fs.writeFileSync(f.db, JSON.stringify(db))
+  f.error('BLOCK_CHANGED', 'respond', ...lane, '--answer', 'src/x.rs')
+  assert.equal(f.state().calls.some(c => c[0] === 'send'), false)
+})
+
+test('respond rejects multiline answers and misplaced message options before sending', t => {
+  const f = fixture(t)
+  const a = f.ok(...assign, '--cmd', '["codex","--no-daemon"]', '--task', 'run')
+  updateTerminal(f, a.terminal, { status: { state: 'blocked', kind: 'question', msg: 'which file?' } })
+  for (const answer of ['src/x.rs\ny', 'src/x.rs\ry', 'src/x.rs\u2028y']) f.error('USAGE', 'respond', ...lane, '--answer', answer)
+  f.error('USAGE', 'respond', ...lane, '--surface', '--message', 'ignored')
+  f.error('USAGE', 'respond', ...lane, '--answer', 'src/x.rs', '--message', 'ignored')
+  assert.equal(f.state().calls.some(c => ['keys', 'send'].includes(c[0])), false)
 })
 
 test('resume gathers ledger, every lane\'s next step (gone terminals included), git and worktrees in one call', t => {

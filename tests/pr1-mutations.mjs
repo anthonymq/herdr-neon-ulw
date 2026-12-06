@@ -28,10 +28,19 @@ const mutations = [
   ['atomic relaunch claim', 'scripts/herdr-orch.mjs', 'const claim = await locked(ctx, slug, state => {', 'const claim = await (async (_ctx, _slug, action) => action(readState(_ctx, _slug)))(ctx, slug, state => {', 'concurrent relaunches'],
   ['gone NOT_LOST', 'scripts/herdr-orch.mjs', "if (row.next !== 'relaunch-lost')", "if (row.state !== 'gone' && row.next !== 'relaunch-lost')", 'classification preserves'],
   ['resume lost objects', 'scripts/herdr-orch.mjs', 'lost: lostLanes(snapshot.terminals)', 'lost: lostLanes(snapshot.terminals).map(t => t.lane)', 'classification preserves'],
+  ['deny allowlist', 'scripts/herdr-orch.mjs', "if (!['permission', 'question'].includes(kind))", 'if (false)', 'respond refuses unlabeled'],
+  ['answer kind TOCTOU', 'scripts/herdr-orch.mjs', 'report.kind !== kind', 'false', 'respond rechecks'],
+  ['answer message TOCTOU', 'scripts/herdr-orch.mjs', 'report.msg !== msg', 'false', 'respond rechecks'],
+  ['answer turn TOCTOU', 'scripts/herdr-orch.mjs', '(fresh.turn ?? null) !== row.turn', 'false', 'respond rechecks'],
+  ['answer newline', 'scripts/herdr-orch.mjs', 'if (/[\\r\\n\\u2028\\u2029]/.test(answer))', 'if (false)', 'respond rejects multiline'],
+  ['message misuse', 'scripts/herdr-orch.mjs', "if ('message' in o && mode !== 'deny')", 'if (false)', 'respond rejects multiline'],
+  ['answer next', 'scripts/herdr-orch.mjs', "row.terminal, answer]), next: 'keep-waiting'", 'row.terminal, answer])', 'respond applies'],
+  ['deny next', 'scripts/herdr-orch.mjs', "keys, steered, next: 'keep-waiting'", "keys, steered, next: 'steer'", 'respond refuses unlabeled'],
 ]
 
 let failures = 0
 const selected = process.argv[2] ? mutations.filter(row => new RegExp(process.argv[2]).test(row[0])) : mutations
+if (!selected.length) throw new Error('No mutations selected')
 for (const [name, file, before, after, pattern] of selected) {
   const url = new URL(file, root)
   const original = fs.readFileSync(url, 'utf8')

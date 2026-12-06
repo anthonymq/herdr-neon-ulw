@@ -591,6 +591,8 @@ function respond(ctx, o) {
   const modes = ['surface', 'deny', 'answer'].filter(m => m in o)
   if (modes.length !== 1) fail('USAGE', 'Supply exactly one of --surface, --deny and --answer')
   const mode = modes[0]
+  if ('message' in o && mode !== 'deny') fail('USAGE', '--message is only valid with --deny')
+  if ('message' in o) required(o.message, '--message')
   const row = status(ctx, o, readState(ctx, o.slug)).terminals.find(t => t.lane === o.lane && t.active)
   if (!row || row.state !== 'live') fail('NOT_LIVE', 'No live active terminal for lane ' + o.lane)
   if (row.report?.state !== 'blocked') fail('NOT_BLOCKED', 'Lane ' + o.lane + ' is not blocked (' + (row.report?.state ?? 'no report') + ')', { next: row.next })
@@ -599,12 +601,20 @@ function respond(ctx, o) {
   if (mode === 'surface') return { ...base, screen: run(hcBin, ['read', row.terminal, '--lines', '40']), next: 'ask-user' }
   if (mode === 'answer') {
     if (kind !== 'question') fail('ANSWER_REFUSED', 'Only a question is answered for the user; a ' + (kind ?? 'unlabeled') + ' block is denied or surfaced', { kind, msg })
-    return { ...base, sent: hc(['send', '--json', '--force', '--', row.terminal, required(o.answer, '--answer')]) }
+    const answer = required(o.answer, '--answer')
+    if (/[\r\n\u2028\u2029]/.test(answer)) fail('USAGE', '--answer must be one line')
+    const fresh = hc(['get', row.terminal, '--json'])
+    const report = osc7501(fresh.status)
+    if (fresh.state !== 'live' || report?.state !== 'blocked' || report.kind !== kind || report.msg !== msg || (fresh.turn ?? null) !== row.turn) {
+      fail('BLOCK_CHANGED', 'The blocked question changed; inspect it again before answering')
+    }
+    return { ...base, sent: hc(['send', '--json', '--force', '--', row.terminal, answer]), next: 'keep-waiting' }
   }
   if (kind === 'auth') fail('ASK_USER', 'A login is the user\'s: surface it instead', { kind, msg })
+  if (!['permission', 'question'].includes(kind)) fail('INSPECT_REQUIRED', 'Inspect an unlabeled block before sending anything', { kind, msg })
   const keys = hc(['keys', row.terminal, 'esc', '--json'])
-  const steered = o.message ? hc(['send', '--json', '--', row.terminal, o.message]) : null
-  return { ...base, keys, steered, next: steered ? 'keep-waiting' : 'steer' }
+  const steered = 'message' in o ? hc(['send', '--json', '--', row.terminal, o.message]) : null
+  return { ...base, keys, steered, next: 'keep-waiting' }
 }
 
 // Where a run stands, in one call, for an orchestrator coming back after a restart, a reboot or a compaction:
@@ -785,7 +795,7 @@ function status(ctx, o, state) {
     return {
       terminal, name: t.name, lane, dispatchId, role: t.labels['ulw.role'], family: t.labels['ulw.family'],
       active, stale: !active, parent: t.parent ?? null, machine: terminal.includes('/') ? terminal.split('/')[0] : null, state: t.state, reason: t.reason ?? null, exitCode: t.exit_code ?? null, signal: t.signal ?? null,
-      keep: Boolean(t.keep), recovered: recovered(t, entry && launchSpec(record, entry)), status: t.status, report: osc7501(t.status), cwd: t.foreground?.cwd ?? t.cwd,
+      keep: Boolean(t.keep), recovered: recovered(t, entry && launchSpec(record, entry)), status: t.status, report: osc7501(t.status), turn: t.turn ?? null, cwd: t.foreground?.cwd ?? t.cwd,
       silentForSeconds: t.state === 'live' && !osc7501(t.status) && t.created_ms ? Math.max(0, Math.floor((Date.now() - t.created_ms) / 1000)) : null,
       ...paths, reportExists: Boolean(paths.reportPath && fs.existsSync(paths.reportPath)), result: resultOf(paths.reportPath),
       reviewExists: Boolean(paths.reviewPath && fs.existsSync(paths.reviewPath)),
