@@ -775,7 +775,8 @@ function attentionOf(t) {
 // A lane the core lost rather than one that ended: a core restart or reboot stops every program
 // (`stopped_by_restart`, no exit code), and a death by signal is loss too. An explicit kill is not.
 function lost(t) {
-  if (t.state === 'finished') return t.reason === 'stopped_by_restart' || (t.exitCode == null && t.reason !== 'killed' && t.reason !== 'exited')
+  // A death by signal ends with no exit code (hc says reason exited, signal 9); only an explicit kill is final.
+  if (t.state === 'finished') return t.reason === 'stopped_by_restart' || (t.exitCode == null && t.reason !== 'killed')
   return t.recovered
 }
 

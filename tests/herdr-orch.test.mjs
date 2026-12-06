@@ -374,7 +374,7 @@ test('after a core restart or reboot, lanes the core lost are told apart from la
   set('resumed', { state: 'live', reason: 'stopped_by_restart', status: { state: 'working' } })
   set('exited', { state: 'finished', reason: 'exited', exit_code: 3, signal: null, status: null })
   set('killed', { state: 'finished', reason: 'killed', exit_code: null, signal: 1, status: null })
-  set('signaled', { state: 'finished', reason: null, exit_code: null, signal: 9, status: null })
+  set('signaled', { state: 'finished', reason: 'exited', exit_code: null, signal: 9, status: null })
   db.waitResponse = { reason: 'children', ended: true, children: [] }
   fs.writeFileSync(f.db, JSON.stringify(db))
   const st = f.ok('status', ...slug)
@@ -388,7 +388,7 @@ test('after a core restart or reboot, lanes the core lost are told apart from la
   assert.deepEqual(w.lost.map(x => [x.lane, x.state, x.keep]).sort(), [['back', 'live', true], ['gone', 'finished', false], ['shell', 'live', true], ['signaled', 'finished', false]])
   assert.deepEqual(w.finished.map(x => [x.lane, x.reason, x.exitCode, x.next]).sort(), [
     ['exited', 'exited', 3, 'inspect-exit'], ['gone', 'stopped_by_restart', null, 'relaunch-lost'],
-    ['killed', 'killed', null, 'inspect-exit'], ['signaled', null, null, 'relaunch-lost']])
+    ['killed', 'killed', null, 'inspect-exit'], ['signaled', 'exited', null, 'relaunch-lost']])
 })
 
 test('status flags lanes silent past the threshold and reads each lane\'s ULW-RESULT verdict', t => {
