@@ -104,6 +104,9 @@ test('live: lanes block, answer, error, exit, go silent, survive a reboot and co
 
   const term = {}
   for (const name of ['gate', 'ask', 'crash', 'quit', 'mute']) term[name] = (await dispatch(name, [lane[name]])).terminal
+  for (const name of ['keepc', 'plainc']) {
+    assert.equal((await orch(['worktree', 'create', '--slug', 'live', '--lane', name])).ok, true)
+  }
   term.keepc = (await dispatch('keepc', [codex, '--no-daemon'], ['--keep'])).terminal
   term.plainc = (await dispatch('plainc', [codex, '--no-daemon'])).terminal
 
@@ -159,6 +162,7 @@ test('live: lanes block, answer, error, exit, go silent, survive a reboot and co
   const inPlace = await orch(['relaunch', '--slug', 'live', '--lane', 'keepc'])
   assert.deepEqual([inPlace.mode, inPlace.terminal, inPlace.argv.slice(-2)], ['in-place', term.keepc, ['resume', '--last']])
   await until('keepc to resume', () => fs.existsSync(out('resumed-' + term.keepc)))
+  assert.equal((await orch(['relaunch', '--slug', 'live', '--lane', 'keepc'])).error.code, 'NOT_LOST')
   const again = await orch(['relaunch', '--slug', 'live', '--lane', 'plainc'])
   assert.deepEqual([again.mode, again.dispatchId], ['redispatch', 'd2'])
   await until('plainc d2 to resume', () => fs.existsSync(out('resumed-' + again.terminal)))

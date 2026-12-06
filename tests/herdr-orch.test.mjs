@@ -40,7 +40,9 @@ switch (cmd) {
     const unsubmitted = promptBody.includes('UNSUBMITTED_DRAFT')
     const failSpawn = promptBody.includes('FAIL_AFTER_SPAWN')
     const cwd = args.includes('--cwd') ? value('--cwd') : null
+    const argv = args.slice(args.findLastIndex(arg => arg.startsWith('ulw.root=')) + 1)
     const terminal = { address, name: value('--name'), labels, cwd, state: 'live', turn: 0, keep: args.includes('--keep'), parent: process.env.HC_TERMINAL_ID ?? null,
+      argv,
       status: { state: blocked ? 'blocked' : 'idle' }, foreground: { cwd },
       draftScreen: unsubmitted ? '> [Pasted Content 14621 chars] ' + args.at(-1) : null,
       first_message: blocked ? { sent: false, reason: 'startup_timeout' } : (unsubmitted ? { sent: true, started: false } : null) }
@@ -59,7 +61,9 @@ switch (cmd) {
     if (args.slice(0, 3).join(' ') !== '--children any --json') throw Error('wait must be one hc wait --children any --json')
     output = state.waitResponse ?? { reason: 'timeout', ended: false, children: [] }; break
   case 'get':
-    output = get(args[0]); break
+    output = get(args[0])
+    if (output?.getReports?.length) output.status = output.getReports.shift()
+    break
   case 'keys': {
     const t = get(args[0])
     if (args.includes('esc') && t.status?.state === 'blocked') t.status = { state: 'idle' }
@@ -96,6 +100,7 @@ switch (cmd) {
     const t = get(target)
     if ((t.status?.state === 'blocked' && !args.includes('--force')) ||
       (args.includes('--if') && t.status?.state !== value('--if'))) process.exit(10)
+    if ('sendStatus' in t) t.status = t.sendStatus
     t.message = message; output = { turn: 1, started: true }; break
   }
   case 'kill':
@@ -167,6 +172,14 @@ function fixture(t) {
 const slug = ['--slug', 'widgets']
 const lane = [...slug, '--lane', 'core']
 const assign = ['dispatch', ...lane, '--role', 'implement', '--family', 'codex']
+
+function updateTerminal(f, terminal, patch) {
+  const db = f.state()
+  Object.assign(db.terminals.find(t => t.address === terminal), patch)
+  fs.writeFileSync(f.db, JSON.stringify(db))
+}
+
+const rebooted = { state: 'finished', reason: 'stopped_by_restart', exit_code: null, status: null }
 
 test('preflight reports runtime, reachable templates, executable availability and Git baseline', t => {
   const f = fixture(t)
@@ -436,13 +449,16 @@ test('relaunch resumes a lost lane in place when kept, or as a new generation wi
     claude: ['--cmd', '["claude","--model","opus"]'], tool: ['--cmd', '["mytool"]'], alive: ['--cmd', '["codex","--no-daemon"]'],
   }
   const term = {}
-  for (const [name, how] of Object.entries(lanes)) term[name] = f.ok('dispatch', ...slug, '--lane', name, '--role', 'implement', '--family', 'x', ...how, '--task', 'lane ' + name).terminal
+  for (const [name, how] of Object.entries(lanes)) {
+    f.ok('worktree', 'create', ...slug, '--lane', name)
+    term[name] = f.ok('dispatch', ...slug, '--lane', name, '--role', 'implement', '--family', 'x', ...how, '--task', 'lane ' + name).terminal
+  }
   const db = f.state()
   db.templates = [{ name: 'ulw-astra', command: 'codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high' }]
   const set = (name, fields) => Object.assign(db.terminals.find(x => x.address === term[name]), fields)
   for (const name of ['codex', 'tool']) set(name, { state: 'finished', reason: 'stopped_by_restart', exit_code: null, status: null })
   set('claude', { state: 'finished', reason: 'exited', exit_code: null, signal: 9, status: null })
-  set('kept', { state: 'live', reason: null, argv: ['/bin/zsh', '-l'], status: null })
+  set('kept', { state: 'live', reason: null, argv: ['/bin/zsh', '-l'], status: null, sendStatus: { state: 'idle' } })
   set('alive', { status: { state: 'working' } })
   fs.writeFileSync(f.db, JSON.stringify(db))
   const mark = () => f.state().calls.length
@@ -469,6 +485,116 @@ test('relaunch resumes a lost lane in place when kept, or as a new generation wi
   assert.deepEqual(f.ok('relaunch', ...slug, '--lane', 'tool', '--cmd', '["mytool","--resume"]').argv, ['mytool', '--resume'])
   f.error('NOT_LOST', 'relaunch', ...slug, '--lane', 'alive')
   f.error('NO_LANE', 'relaunch', ...slug, '--lane', 'nobody')
+})
+
+test('double reboot relaunch keeps the immutable base command and resume arguments once', t => {
+  const f = fixture(t)
+  f.ok('worktree', 'create', ...lane)
+  let a = f.ok(...assign, '--cmd', '["codex","--no-daemon"]', '--task', 'run', '--keep')
+  for (const id of ['d2', 'd3']) {
+    updateTerminal(f, a.terminal, rebooted)
+    a = f.ok('relaunch', ...lane)
+    assert.equal(a.dispatchId, id)
+    assert.deepEqual(a.argv, ['codex', '--no-daemon', 'resume', '--last'])
+    assert.equal(f.state().terminals.find(t => t.address === a.terminal).keep, true)
+  }
+})
+
+test('repair retains keep command template and launched argv through legacy repair records', t => {
+  const f = fixture(t)
+  f.ok('worktree', 'create', ...lane)
+  const a = f.ok(...assign, '--template', 'ulw-astra', '--task', 'run', '--keep')
+  f.ok('repair', ...lane, '--message', 'fix')
+  // Existing versions wrote repair generations without launch metadata.
+  const file = path.join(f.repo, '.herdr-orch/state/widgets.json')
+  const state = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const first = state.lanes.core.dispatches[0]
+  const repaired = state.lanes.core.dispatches[1]
+  assert.deepEqual([repaired.keep, repaired.command, repaired.template, repaired.launchedArgv],
+    [true, ['ulw-astra'], 'ulw-astra', first.launchedArgv])
+  delete first.template
+  for (const key of ['keep', 'command', 'baseCommand', 'template', 'launchedArgv']) delete state.lanes.core.dispatches[1][key]
+  fs.writeFileSync(file, JSON.stringify(state))
+  f.ok('repair', ...lane, '--message', 'fix again')
+  updateTerminal(f, a.terminal, rebooted)
+  const db = f.state()
+  db.templates = [{ name: 'ulw-astra', command: 'codex --no-daemon -m astra' }]
+  fs.writeFileSync(f.db, JSON.stringify(db))
+  const r = f.ok('relaunch', ...lane)
+  assert.deepEqual(r.argv, ['codex', '--no-daemon', '-m', 'astra', 'resume', '--last'])
+  assert.equal(f.state().terminals.find(t => t.address === r.terminal).keep, true)
+})
+
+test('Windows recovery shells redispatch instead of receiving POSIX command text', t => {
+  const f = fixture(t)
+  for (const [name, shell] of [['ps', ['C:\\Windows\\pwsh.exe', '-NoLogo']], ['cmd', ['cmd.exe']]]) {
+    const args = [...slug, '--lane', name]
+    f.ok('worktree', 'create', ...args)
+    const a = f.ok('dispatch', ...args, '--role', 'implement', '--family', 'x', '--cmd', '["codex","--no-daemon"]', '--task', 'run', '--keep')
+    updateTerminal(f, a.terminal, { state: 'live', argv: shell, status: null, reason: null })
+    const r = f.ok('relaunch', ...args)
+    assert.equal(r.mode, 'redispatch')
+    assert.notEqual(r.terminal, a.terminal)
+    assert.equal(f.state().calls.some(c => c[0] === 'send' && c.includes(a.terminal)), false)
+  }
+})
+
+test('in-place relaunch gates the note and refuses another attempt while the agent boots', t => {
+  const f = fixture(t)
+  f.ok('worktree', 'create', ...lane)
+  const a = f.ok(...assign, '--cmd', '["codex","--no-daemon"]', '--task', 'run', '--keep')
+  updateTerminal(f, a.terminal, { state: 'live', argv: ['/bin/zsh', '-l'], status: null, reason: null })
+  const r = f.ok('relaunch', ...lane, '--message', 'touch should-never-run-in-shell')
+  assert.deepEqual([r.mode, r.noteSent], ['in-place', false])
+  f.error('RELAUNCH_PENDING', 'relaunch', ...lane)
+  assert.equal(f.state().calls.filter(c => c[0] === 'send' && c.includes(a.terminal)).length, 1)
+  assert.equal(f.state().terminals.find(t => t.address === a.terminal).message, 'codex --no-daemon resume --last')
+})
+
+test('shared checkout refuses implicit last session and accepts an explicit session command', t => {
+  const f = fixture(t)
+  const a = f.ok(...assign, '--cmd', '["claude"]', '--task', 'run')
+  updateTerminal(f, a.terminal, rebooted)
+  f.error('SESSION_ISOLATION', 'relaunch', ...lane)
+  const r = f.ok('relaunch', ...lane, '--cmd', '["claude","--resume","session-core"]')
+  assert.deepEqual(r.argv, ['claude', '--resume', 'session-core'])
+})
+
+test('template resume preserves quoted arguments and raw one-word commands skip template lookup', t => {
+  const f = fixture(t)
+  f.ok('worktree', 'create', ...lane)
+  const a = f.ok(...assign, '--template', 'ulw-astra', '--task', 'run')
+  updateTerminal(f, a.terminal, rebooted)
+  const db = f.state()
+  db.templates = [{ name: 'ulw-astra', command: '"C:\\Program Files\\codex.cmd" --no-daemon -c "model_name=two words" -c \'literal=it works\'' }]
+  fs.writeFileSync(f.db, JSON.stringify(db))
+  assert.deepEqual(f.ok('relaunch', ...lane).argv, ['C:\\Program Files\\codex.cmd', '--no-daemon', '-c', 'model_name=two words', '-c', 'literal=it works', 'resume', '--last'])
+  const args = [...slug, '--lane', 'raw']
+  f.ok('worktree', 'create', ...args)
+  const raw = f.ok('dispatch', ...args, '--role', 'implement', '--family', 'x', '--cmd', '["claude"]', '--task', 'run')
+  updateTerminal(f, raw.terminal, rebooted)
+  const before = f.state().calls.length
+  assert.deepEqual(f.ok('relaunch', ...args).argv, ['claude', '--continue'])
+  assert.equal(f.state().calls.slice(before).some(c => c[0] === 'templates'), false)
+})
+
+test('concurrent relaunches reserve exactly one replacement writer', async t => {
+  const f = fixture(t)
+  f.ok('worktree', 'create', ...lane)
+  const a = f.ok(...assign, '--cmd', '["codex","--no-daemon"]', '--task', 'run')
+  updateTerminal(f, a.terminal, rebooted)
+  const launch = () => new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [cli, 'relaunch', ...lane], { cwd: f.repo, env: f.env })
+    let stdout = '', stderr = ''
+    child.stdout.on('data', chunk => { stdout += chunk })
+    child.stderr.on('data', chunk => { stderr += chunk })
+    child.on('error', reject)
+    child.on('close', code => resolve(JSON.parse(code === 0 ? stdout : stderr)))
+  })
+  const results = await Promise.all([launch(), launch()])
+  assert.equal(results.filter(r => r.ok).length, 1, JSON.stringify(results))
+  assert.ok(['RELAUNCH_PENDING', 'NOT_LOST'].includes(results.find(r => !r.ok).error.code))
+  assert.equal(f.state().calls.filter(c => c[0] === 'run').length, 2)
 })
 
 test('respond applies the blocked safety: surface any block, deny and re-steer, answer only questions', t => {

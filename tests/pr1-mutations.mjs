@@ -13,10 +13,26 @@ const mutations = [
   ['abnormal exit precedence', 'scripts/lib/lane-state.mjs', "if (t.state === 'finished' && t.exitCode != null && t.exitCode !== 0)", 'if (false)', 'classification preserves'],
   ['completed result precedence', 'scripts/lib/lane-state.mjs', "if (byResult && (t.state !== 'live'", "if (false && byResult && (t.state !== 'live'", 'classification preserves'],
   ['idle guard', 'scripts/herdr-orch.mjs', "snapshot.counts.working ? 'working' : 'idle'", "'idle'", 'after a core restart'],
+  ['double resume arguments', 'scripts/lib/launch.mjs', 'return [...clean, ...args]', 'return [...clean, ...args, ...args]', 'double reboot'],
+  ['repair metadata', 'scripts/herdr-orch.mjs', 'machine: active.machine, terminal, ...spec,', 'machine: active.machine, terminal,', 'repair retains'],
+  ['legacy repair fallback', 'scripts/lib/lane-state.mjs', 'prior.find(d => d[key] !== undefined)?.[key]', 'entry[key]', 'repair retains'],
+  ['legacy template metadata', 'scripts/lib/lane-state.mjs', 'template === undefined && command?.length === 1', 'false && template === undefined && command?.length === 1', 'repair retains'],
+  ['Windows shell dispatch', 'scripts/herdr-orch.mjs', 'POSIX_SHELLS.has(shellName(meta.argv))', 'true', 'Windows recovery'],
+  ['resume readiness', 'scripts/herdr-orch.mjs',
+    "  const meta = hc(['get', terminal, '--json'])\n  if (meta.state !== 'live' || osc7501(meta.status)?.state !== 'idle') return null\n  return optional(() => hc(['send', '--json', '--if', 'idle', '--', terminal, note]))",
+    "  return optional(() => hc(['send', '--json', '--', terminal, note]))", 'in-place relaunch gates'],
+  ['pending relaunch', 'scripts/herdr-orch.mjs', "if (entry.relaunches?.some(r => r.phase === 'pending') && !row.report)", 'if (false)', 'in-place relaunch gates'],
+  ['session isolation', 'scripts/herdr-orch.mjs', 'if (!o.cmd && !exclusiveWorktree(ctx, record, entry, state))', 'if (false)', 'shared checkout refuses'],
+  ['template quoting', 'scripts/lib/launch.mjs', 'command ? commandWords(command) : null', "command ? command.trim().split(/\\s+/) : null", 'template resume preserves'],
+  ['raw template lookup', 'scripts/herdr-orch.mjs', '!o.cmd && spec.template ? hc', '!o.cmd ? hc', 'template resume preserves'],
+  ['atomic relaunch claim', 'scripts/herdr-orch.mjs', 'const claim = await locked(ctx, slug, state => {', 'const claim = await (async (_ctx, _slug, action) => action(readState(_ctx, _slug)))(ctx, slug, state => {', 'concurrent relaunches'],
+  ['gone NOT_LOST', 'scripts/herdr-orch.mjs', "if (row.next !== 'relaunch-lost')", "if (row.state !== 'gone' && row.next !== 'relaunch-lost')", 'classification preserves'],
+  ['resume lost objects', 'scripts/herdr-orch.mjs', 'lost: lostLanes(snapshot.terminals)', 'lost: lostLanes(snapshot.terminals).map(t => t.lane)', 'classification preserves'],
 ]
 
 let failures = 0
-for (const [name, file, before, after, pattern] of mutations) {
+const selected = process.argv[2] ? mutations.filter(row => new RegExp(process.argv[2]).test(row[0])) : mutations
+for (const [name, file, before, after, pattern] of selected) {
   const url = new URL(file, root)
   const original = fs.readFileSync(url, 'utf8')
   if (!original.includes(before) || before === after) throw new Error('Mutation not applicable: ' + name)

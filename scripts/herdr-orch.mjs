@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { osc7501, resultOf, silentSeconds, recovered, classifyLane, attentionOf, lostLanes, launchSpec, shellName, POSIX_SHELLS } from './lib/lane-state.mjs'
+import { resumeArgv, shellWord } from './lib/launch.mjs'
 
 const usage = [
   'preflight [--cwd DIR]',
@@ -415,13 +416,17 @@ function prepareDispatch(ctx, o, state, argv, task) {
   for (const [k, v] of Object.entries({ slug, lane, role, dispatch: dispatchId, family, repo: ctx.repoId, root: ctx.root })) {
     args.push('--label', 'ulw.' + k + '=' + v)
   }
-  const entry = { dispatchId, name, cwd, role, family, machine: o.on, keep: Boolean(o.keep), command: argv, launcherPid: process.pid, phase: 'launching', reportPath, reviewPath, promptPath, launchMessage }
+  const spec = o[BASE_SPEC] ?? { command: argv, template: o.template ?? null }
+  const launchedArgv = o[SEPARATE_TASK] ? argv : [...argv, launchMessage]
+  const entry = { dispatchId, name, cwd, role, family, machine: o.on, keep: Boolean(o.keep),
+    command: spec.command, baseCommand: spec.command, template: spec.template, launchedArgv,
+    launcherPid: process.pid, phase: 'launching', reportPath, reviewPath, promptPath, launchMessage }
   history.push(entry)
   // Reserve before spawning. Even an ambiguous launch or process failure must
   // not reuse a generation already printed on a live terminal.
   save(ctx, state)
   // A resume command must start bare (`codex resume --last <x>` reads <x> as a session name): its task is sent after launch.
-  return { args: o[SEPARATE_TASK] ? [...args, ...argv] : [...args, ...argv, launchMessage], dispatchId, launchMessage, promptPath }
+  return { args: [...args, ...launchedArgv], dispatchId, launchMessage, promptPath }
 }
 
 async function dispatch(ctx, o) {
@@ -429,6 +434,12 @@ async function dispatch(ctx, o) {
   const argv = commandArgv(o)
   const task = readInput(o, 'task', 'brief-file')
   const { args, dispatchId, launchMessage, promptPath } = await locked(ctx, slug, state => prepareDispatch(ctx, o, state, argv, task))
+  return finishDispatch(ctx, o, { args, dispatchId, launchMessage, promptPath })
+}
+
+async function finishDispatch(ctx, o, prepared) {
+  const { slug, lane } = o
+  const { args, dispatchId, launchMessage, promptPath } = prepared
   // Readiness can take a minute. Other lanes must be able to reserve and
   // launch while this agent boots. Fence completions by generation order.
   let result, terminal
@@ -443,7 +454,7 @@ async function dispatch(ctx, o) {
     throw error
   }
   if (o[SEPARATE_TASK]) {
-    const sent = optional(() => hc(['send', '--json', '--', terminal, launchMessage]))
+    const sent = sendResumeNote(terminal, launchMessage)
     result.first_message = sent ? { sent: true, started: sent.started ?? null } : { sent: false, reason: 'resume note not delivered' }
   }
   const firstMessageSent = result.first_message?.sent ?? (o.template ? false : null)
@@ -498,52 +509,79 @@ async function dispatch(ctx, o) {
 // How each agent family picks its last session back up in the same folder. A template lane resumes with
 // the template's own command (models and flags kept) plus these arguments.
 const SEPARATE_TASK = Symbol('separate task')
-const RESUME_ARGS = { codex: ['resume', '--last'], claude: ['--continue'], agy: ['--continue'] }
-function resumeArgv(command) {
-  let base = Array.isArray(command) && command.length ? command : null
-  if (!base) fail('NO_RESUME', 'This dispatch predates recorded commands; pass --cmd with the agent\'s resume command')
-  if (base.length === 1 && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(base[0])) {
-    const listed = hc(['templates', '--json'])
-    const template = (listed.templates ?? listed).find(x => x.name === base[0])
-    if (template?.command) base = template.command.trim().split(/\s+/)
-  }
-  const program = path.basename(base[0]).replace(/\.(?:cmd|exe|bat|ps1)$/i, '').toLowerCase()
-  if (!RESUME_ARGS[program]) fail('NO_RESUME', 'No known resume command for ' + base[0] + '; pass --cmd with the agent\'s resume command')
-  return [...base, ...RESUME_ARGS[program]]
+const BASE_SPEC = Symbol('base launch specification')
+
+function sendResumeNote(terminal, note) {
+  const meta = hc(['get', terminal, '--json'])
+  if (meta.state !== 'live' || osc7501(meta.status)?.state !== 'idle') return null
+  return optional(() => hc(['send', '--json', '--if', 'idle', '--', terminal, note]))
 }
 
-const shellWord = arg => /^[\w@%+=:,./-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'"
+function exclusiveWorktree(ctx, record, entry, state) {
+  if (entry.machine || !record.worktreePath || path.resolve(entry.cwd ?? '') !== path.resolve(record.worktreePath)) return false
+  const registered = inventory(ctx, state.slug).worktrees
+  return registered.includes(path.resolve(record.worktreePath))
+    && Object.values(state.lanes).filter(r => r.worktreePath && path.resolve(r.worktreePath) === path.resolve(record.worktreePath)).length === 1
+    && !Object.values(state.lanes).some(r => r !== record && r.dispatches?.some(d => path.resolve(d.cwd ?? '') === path.resolve(record.worktreePath)))
+}
 
 // Bring back a lane the core lost (status next: relaunch-lost). A kept lane is a shell at its old address:
 // start the resume command there. Otherwise start a new fenced generation in the same worktree.
 async function relaunch(ctx, o) {
   const { slug, lane } = o
-  const state = readState(ctx, slug)
-  const record = state.lanes[lane]
-  const entry = record?.dispatches?.find(d => d.dispatchId === record.activeDispatchId)
-  if (!entry) fail('NO_LANE', 'No active dispatch for lane ' + lane)
-  const row = status(ctx, o, state).terminals.find(t => t.lane === lane && t.active)
-  if (row && row.next !== 'relaunch-lost') fail('NOT_LOST', 'Lane ' + lane + ' is not lost (next: ' + row.next + '); steer or repair it instead', { next: row.next })
-  const argv = o.cmd ? commandArgv({ cmd: o.cmd }) : resumeArgv(entry.command)
-  const { promptPath, reportPath } = receiptPaths(ctx, slug, lane, entry.dispatchId)
-  const note = o.message ?? ('Resuming ' + slug + '/' + lane + ' after its session was lost (core restart or reboot). Re-read ' + promptPath +
-    ', check ' + reportPath + ' and the worktree for what is already done, then continue.')
-  if (row?.keep && row.state === 'live') {
-    hc(['send', '--json', '--', row.terminal, argv.map(shellWord).join(' ')])
-    const sent = optional(() => hc(['send', '--json', '--', row.terminal, note]))
-    await locked(ctx, slug, s => {
-      const e = s.lanes[lane].dispatches.find(d => d.dispatchId === entry.dispatchId)
-      ;(e.relaunches ??= []).push({ mode: 'in-place', argv, at: new Date().toISOString() })
-      save(ctx, s)
-    })
-    return { slug, lane, mode: 'in-place', terminal: row.terminal, dispatchId: entry.dispatchId, argv, noteSent: Boolean(sent),
-      ...(sent ? {} : { nextAction: 'The resume note was not delivered: hc read ' + row.terminal + ', then hc send it once the agent is ready.' }) }
-  }
-  const receipt = await dispatch(ctx, {
-    slug, lane, role: entry.role, family: entry.family, cmd: JSON.stringify(argv), task: note,
-    keep: Boolean(entry.keep), worktree: entry.cwd ?? undefined, on: entry.machine ?? undefined, [SEPARATE_TASK]: true,
+  const expected = readState(ctx, slug).lanes[lane]?.activeDispatchId
+  const claim = await locked(ctx, slug, state => {
+    const record = state.lanes[lane]
+    const entry = record?.dispatches?.find(d => d.dispatchId === record.activeDispatchId)
+    if (!entry) fail('NO_LANE', 'No active dispatch for lane ' + lane)
+    if (record.activeDispatchId !== expected || record.dispatches.some(d => d.phase === 'launching')) {
+      fail('RELAUNCH_PENDING', 'A launch is already pending for lane ' + lane)
+    }
+    const row = status(ctx, o, state).terminals.find(t => t.lane === lane && t.active)
+    if (entry.relaunches?.some(r => r.phase === 'pending') && !row.report) {
+      fail('RELAUNCH_PENDING', 'An in-place relaunch is still waiting for its agent status')
+    }
+    if (row.next !== 'relaunch-lost') fail('NOT_LOST', 'Lane ' + lane + ' is not lost (next: ' + row.next + ')', { next: row.next })
+    const spec = launchSpec(record, entry)
+    if (!o.cmd && !exclusiveWorktree(ctx, record, entry, state)) {
+      fail('SESSION_ISOLATION', 'Implicit last-session recovery requires a lane-exclusive worktree; pass --cmd with the intended session')
+    }
+    const listed = !o.cmd && spec.template ? hc(['templates', '--json']) : []
+    const argv = o.cmd ? commandArgv({ cmd: o.cmd }) : resumeArgv(spec, listed.templates ?? listed)
+    const { promptPath, reportPath } = receiptPaths(ctx, slug, lane, entry.dispatchId)
+    const note = o.message ?? ('Resuming ' + slug + '/' + lane + ' after its session was lost (core restart or reboot). Re-read ' + promptPath +
+      ', check ' + reportPath + ' and the worktree for what is already done, then continue.')
+    const meta = row.keep && row.state === 'live' ? hc(['get', row.terminal, '--json']) : null
+    const inPlace = meta && POSIX_SHELLS.has(shellName(meta.argv))
+    const attempt = { mode: inPlace ? 'in-place' : 'redispatch', argv, phase: 'pending', at: new Date().toISOString() }
+    ;(entry.relaunches ??= []).push(attempt)
+    if (inPlace) {
+      save(ctx, state)
+      return { row, entry, argv, note, attempt }
+    }
+    const options = {
+      slug, lane, role: entry.role, family: entry.family, cmd: JSON.stringify(argv), task: note,
+      keep: Boolean(spec.keep), worktree: entry.cwd ?? undefined, on: entry.machine ?? undefined,
+      [SEPARATE_TASK]: true, [BASE_SPEC]: spec,
+    }
+    const prepared = prepareDispatch(ctx, options, state, argv, note)
+    return { row, entry, argv, note, options, prepared }
   })
-  return { mode: 'redispatch', ...receipt, argv }
+  const { row, entry, argv, note } = claim
+  if (claim.prepared) {
+    const receipt = await finishDispatch(ctx, claim.options, claim.prepared)
+    return { mode: 'redispatch', ...receipt, argv }
+  }
+  hc(['send', '--json', '--', row.terminal, argv.map(shellWord).join(' ')])
+  const sent = sendResumeNote(row.terminal, note)
+  const ready = osc7501(hc(['get', row.terminal, '--json']).status)
+  if (ready) await locked(ctx, slug, state => {
+    const e = state.lanes[lane].dispatches.find(d => d.dispatchId === entry.dispatchId)
+    e.relaunches.at(-1).phase = 'started'
+    save(ctx, state)
+  })
+  return { slug, lane, mode: 'in-place', terminal: row.terminal, dispatchId: entry.dispatchId, argv, noteSent: Boolean(sent),
+    ...(sent ? {} : { nextAction: 'Inspect hc read ' + row.terminal + ', then deliver the resume note only after the agent is ready.', note }) }
 }
 
 // SKILL.md's blocked safety as one command, for the lane the core says is blocked. surface hands the dialog
@@ -669,9 +707,11 @@ async function repair(ctx, o) {
         })
       }
     }
+    const spec = launchSpec(record, active)
     const entry = {
       dispatchId, name: active.name, cwd: active.cwd, role: active.role, family: active.family,
-      machine: active.machine, terminal, launcherPid: process.pid, phase: 'sending',
+      machine: active.machine, terminal, ...spec,
+      baseCommand: spec.command, launcherPid: process.pid, phase: 'sending',
       repairedFrom: prevActive, reportPath, reviewPath, promptPath,
     }
     history.push(entry)

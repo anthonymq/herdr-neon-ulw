@@ -32,12 +32,12 @@ const SHELLS = new Set([...POSIX_SHELLS, 'fish', 'nu', 'pwsh', 'powershell', 'cm
 
 export function recovered(t, entry) {
   if (!t.keep || t.state !== 'live' || osc7501(t.status)) return false
+  if (t.reason === 'stopped_by_restart') return true
   const argv = t.argv ?? []
   if (entry?.launchedArgv && JSON.stringify(argv) === JSON.stringify(entry.launchedArgv)) return false
   // Only a bare shell (optionally its login flag) is recovery. Shell commands
   // with -c, -lc, -Command, /c, etc. are still the program hc launched.
   return SHELLS.has(shellName(argv)) && argv.slice(1).every(arg => ['-l', '--login', '-NoLogo', '-NoProfile'].includes(arg))
-    || t.reason === 'stopped_by_restart'
 }
 
 export function lost(t) {
@@ -83,13 +83,17 @@ export function lostLanes(terminals) {
 }
 
 // Old repair records omitted launch metadata. Read it through the lane history,
-// never infer a raw one-word command to be an hc template.
+// Current raw commands have template:null. Only legacy records may infer the
+// skill's reserved ulw-* template names from a one-word launch command.
 export function launchSpec(record, entry) {
   const prior = record.dispatches.slice(0, record.dispatches.indexOf(entry) + 1).reverse()
   const value = key => prior.find(d => d[key] !== undefined)?.[key]
+  const command = value('baseCommand') ?? value('command')
+  const template = value('template')
   return {
-    command: value('baseCommand') ?? value('command'),
-    template: value('template'), keep: value('keep') ?? false,
+    command,
+    template: template === undefined && command?.length === 1 && /^ulw-/.test(command[0]) ? command[0] : template,
+    keep: value('keep') ?? false,
     launchedArgv: value('launchedArgv'),
   }
 }
