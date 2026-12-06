@@ -4,6 +4,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { osc7501, resultOf, silentSeconds, recovered, classifyLane, attentionOf, lostLanes, launchSpec, shellName, POSIX_SHELLS } from './lib/lane-state.mjs'
 
 const usage = [
   'preflight [--cwd DIR]',
@@ -575,23 +576,17 @@ function resumeView(ctx, o) {
   const snapshot = status(ctx, o, state)
   const ledgerPath = ctx.scratch(o.slug + '.md')
   const ledgerTail = fs.existsSync(ledgerPath) ? fs.readFileSync(ledgerPath, 'utf8').split(/\r?\n/).slice(-40).join('\n') : null
-  const lanes = Object.entries(state.lanes).flatMap(([lane, record]) => {
-    const entry = record.dispatches?.find(d => d.dispatchId === record.activeDispatchId)
-    if (!entry) return []
-    const row = snapshot.terminals.find(t => t.lane === lane && t.active)
-    if (row) return [{ lane, dispatchId: row.dispatchId, terminal: row.terminal, state: row.state, keep: row.keep, report: row.report, result: row.result, next: row.next }]
-    // Its terminal is gone (removed, or never listed again): trust the lane's own verdict if it left one.
-    const result = resultOf(receiptPaths(ctx, o.slug, lane, entry.dispatchId).reportPath)
-    const next = result ? (result.verdict === 'DONE' ? 'verify-result' : 'read-then-decide') : 'relaunch-lost'
-    return [{ lane, dispatchId: entry.dispatchId, terminal: entry.terminal ?? null, state: 'gone', keep: Boolean(entry.keep), report: null, result, next }]
-  })
+  const lanes = snapshot.terminals.filter(t => t.active).map(t => ({
+    lane: t.lane, dispatchId: t.dispatchId, terminal: t.terminal, state: t.state,
+    keep: t.keep, report: t.report, result: t.result, next: t.next,
+  }))
   const head = optional(() => git(ctx.root, 'rev-parse', '--short', 'HEAD').trim())
   return {
     slug: o.slug, root: ctx.root, ledgerPath: ledgerTail == null ? null : ledgerPath, ledgerTail,
     git: { branch: optional(() => git(ctx.root, 'rev-parse', '--abbrev-ref', 'HEAD').trim()), head, dirty: optional(() => git(ctx.root, 'status', '--porcelain').trim().length > 0) },
     worktrees: optional(() => inventory(ctx, o.slug).worktrees) ?? [],
     lanes, attention: snapshot.attention, counts: snapshot.counts,
-    lost: lanes.filter(l => l.next === 'relaunch-lost').map(l => l.lane),
+    lost: lostLanes(snapshot.terminals),
     nextActions: lanes.filter(l => !['keep-waiting', 'stale'].includes(l.next)).map(l => l.lane + ': ' + l.next),
   }
 }
@@ -737,75 +732,8 @@ function listTerminals(ctx, slug, state, verifyMachines = false) {
     })
 }
 
-// A lane's OSC 7501 record as hc keeps it: `hc get` has the whole report, `hc ls` rows only the word.
-// Plain programs report nothing (null). The words are the agent's own; never fill them from screen text.
-function osc7501(status) {
-  if (!status) return null
-  if (typeof status === 'string') return { state: status, kind: null, msg: null, title: null, progress: null, app: null }
-  const { state = null, kind = null, msg = null, title = null, progress = null, app = null } = status
-  return { state, kind, msg, title, progress, app }
-}
-
-// What a lane's report asks of the orchestrator, after SKILL.md's blocked safety: a question within your
-// rulings authority you answer; a permission is never approved for the user (deny and re-steer, or surface
-// it); auth needs the user. Errors and unlabeled blocks are read before anything is sent.
-const ATTENTION = { blocked: { auth: 'ask-user', permission: 'deny-or-surface', question: 'answer-or-surface' }, error: 'read-then-decide' }
-// A live lane that has never reported an OSC 7501 status for this long is likely stuck before its first
-// turn (a dialog, a login, a wrong command): look at it rather than wait on it.
-const SILENT_SECONDS = Number(process.env.HERDR_ORCH_SILENT_SECONDS ?? 120)
-
-// The lane's own verdict, from the last `ULW-RESULT:` line of its report file (the brief asks for one).
-const RESULT_LINE = /^ULW-RESULT:\s*(DONE|BLOCKED|FAILED)\b[\s:—-]*(.*)$/gm
-function resultOf(reportPath) {
-  if (!reportPath || !fs.existsSync(reportPath)) return null
-  const text = fs.readFileSync(reportPath, 'utf8')
-  const last = [...text.slice(-65536).matchAll(RESULT_LINE)].at(-1)
-  return last ? { verdict: last[1], summary: last[2].trim() || null } : null
-}
-
-function attentionOf(t) {
-  if (!t.active || t.state !== 'live') return null
-  if (!t.report && !t.recovered && t.silentForSeconds != null && t.silentForSeconds >= SILENT_SECONDS) return 'inspect-silent'
-  const r = t.report
-  if (r?.state === 'blocked') return ATTENTION.blocked[r.kind] ?? 'read-then-decide'
-  if (r?.state === 'error') return ATTENTION.error
-  return null
-}
-
-// A lane the core lost rather than one that ended: a core restart or reboot stops every program
-// (`stopped_by_restart`, no exit code), and a death by signal is loss too. An explicit kill is not.
-function lost(t) {
-  // A death by signal ends with no exit code (hc says reason exited, signal 9); only an explicit kill is final.
-  if (t.state === 'finished') return t.reason === 'stopped_by_restart' || (t.exitCode == null && t.reason !== 'killed')
-  return t.recovered
-}
-
-// A kept lane comes back from a loss as the user's login shell at the same address: hc rewrites its argv to that
-// shell and, once the shell is up, clears `reason`. Its agent is gone until someone resumes it there.
-const SHELLS = new Set(['sh', 'bash', 'zsh', 'fish', 'dash', 'ksh', 'nu', 'pwsh', 'powershell', 'cmd'])
-function recovered(t, entry) {
-  if (!t.keep || t.state !== 'live' || osc7501(t.status)) return false
-  if (t.reason === 'stopped_by_restart') return true
-  const argv = t.argv ?? []
-  const shell = SHELLS.has(path.basename(String(argv[0] ?? '')).replace(/\.exe$/i, '').toLowerCase())
-  return shell && JSON.stringify(argv) !== JSON.stringify(entry?.command ?? null)
-}
-
-// The orchestrator's next step for any lane: attention first, then what its state leaves to do.
-function nextOf(t) {
-  if (!t.active) return 'stale'
-  if (lost(t)) return 'relaunch-lost'
-  // A lane that wrote its verdict: DONE still needs verifying, anything else needs a decision.
-  const byResult = t.result && (t.result.verdict === 'DONE' ? 'verify-result' : 'read-then-decide')
-  if (t.state === 'finished') return byResult || 'inspect-exit'
-  const urgent = attentionOf(t)
-  if (urgent) return urgent
-  if (t.report?.state === 'working' || !t.report) return 'keep-waiting'
-  if (t.report.state === 'done' || t.report.state === 'idle') return byResult || 'read-report'
-  return 'read-then-decide'
-}
-
 function status(ctx, o, state) {
+  const threshold = silentSeconds(process.env.HERDR_ORCH_SILENT_SECONDS)
   const terminals = listTerminals(ctx, o.slug, state).map(t => {
     const lane = t.labels['ulw.lane']
     const dispatchId = t.labels['ulw.dispatch']
@@ -817,12 +745,12 @@ function status(ctx, o, state) {
     return {
       terminal, name: t.name, lane, dispatchId, role: t.labels['ulw.role'], family: t.labels['ulw.family'],
       active, stale: !active, parent: t.parent ?? null, machine: terminal.includes('/') ? terminal.split('/')[0] : null, state: t.state, reason: t.reason ?? null, exitCode: t.exit_code ?? null, signal: t.signal ?? null,
-      keep: Boolean(t.keep), recovered: recovered(t, entry), status: t.status, report: osc7501(t.status), cwd: t.foreground?.cwd ?? t.cwd,
+      keep: Boolean(t.keep), recovered: recovered(t, entry && launchSpec(record, entry)), status: t.status, report: osc7501(t.status), cwd: t.foreground?.cwd ?? t.cwd,
       silentForSeconds: t.state === 'live' && !osc7501(t.status) && t.created_ms ? Math.max(0, Math.floor((Date.now() - t.created_ms) / 1000)) : null,
       ...paths, reportExists: Boolean(paths.reportPath && fs.existsSync(paths.reportPath)), result: resultOf(paths.reportPath),
       reviewExists: Boolean(paths.reviewPath && fs.existsSync(paths.reviewPath)),
     }
-  }).map(t => ({ ...t, next: nextOf(t) }))
+  }).map(t => ({ ...t, next: classifyLane(t, threshold) }))
   const unlistedDispatches = []
   for (const [lane, record] of Object.entries(state.lanes)) {
     for (const d of record.dispatches ?? []) {
@@ -831,8 +759,20 @@ function status(ctx, o, state) {
       }
     }
   }
+  for (const [lane, record] of Object.entries(state.lanes)) {
+    const entry = record.dispatches?.find(d => d.dispatchId === record.activeDispatchId)
+    if (!entry || terminals.some(t => t.lane === lane && t.active)) continue
+    const paths = receiptPaths(ctx, o.slug, lane, entry.dispatchId)
+    const t = {
+      lane, dispatchId: entry.dispatchId, terminal: entry.terminal ?? null, active: true, stale: false,
+      state: 'gone', keep: Boolean(launchSpec(record, entry).keep), reason: null, report: null,
+      result: resultOf(paths.reportPath), ...paths,
+      unavailable: Boolean(entry.machine && !queryTerminals(o.slug).machines.some(m => m.name === entry.machine && m.state === 'connected')),
+    }
+    terminals.push({ ...t, next: classifyLane(t, threshold) })
+  }
   const attention = terminals.flatMap(t => {
-    const next = attentionOf(t)
+    const next = attentionOf(t, threshold)
     return next ? [{ terminal: t.terminal, lane: t.lane, dispatchId: t.dispatchId, state: t.report?.state ?? null, kind: t.report?.kind ?? null, msg: t.report?.msg ?? null, silentForSeconds: t.silentForSeconds, next }] : []
   })
   const counts = {}
@@ -853,7 +793,7 @@ function waitLanes(ctx, o) {
   if (raw.reason !== 'timeout' && raw.reason !== 'message') walk(raw.children)
   const snapshot = status(ctx, o, readState(ctx, o.slug))
   const woke = snapshot.terminals.filter(t => stopped.includes(t.terminal))
-  const event = raw.reason === 'timeout' ? 'timeout' : raw.reason === 'message' ? 'message' : stopped.length ? 'lane' : 'idle'
+  const event = raw.reason === 'timeout' ? 'timeout' : raw.reason === 'message' ? 'message' : stopped.length ? 'lane' : snapshot.counts.working ? 'working' : 'idle'
   return {
     slug: o.slug, event, woke,
     // Helpers outside this slug (checks, servers) that stopped: not lanes, but the wake was theirs.
@@ -861,7 +801,7 @@ function waitLanes(ctx, o) {
     attention: snapshot.attention, counts: snapshot.counts,
     finished: snapshot.terminals.filter(t => t.active && t.state === 'finished').map(t => ({ terminal: t.terminal, lane: t.lane, dispatchId: t.dispatchId, reason: t.reason, exitCode: t.exitCode, next: t.next })),
     // Lanes the core lost (a restart or reboot), finished or back as a kept shell: resume or redispatch them.
-    lost: snapshot.terminals.filter(t => t.next === 'relaunch-lost').map(t => ({ terminal: t.terminal, lane: t.lane, dispatchId: t.dispatchId, state: t.state, keep: t.keep, reason: t.reason })),
+    lost: lostLanes(snapshot.terminals),
   }
 }
 

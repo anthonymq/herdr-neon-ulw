@@ -370,7 +370,7 @@ test('after a core restart or reboot, lanes the core lost are told apart from la
   // A kept lane mid-recovery still says stopped_by_restart; once its shell is up hc clears the reason and its argv is that shell.
   set('back', { state: 'live', reason: 'stopped_by_restart', status: null })
   set('shell', { state: 'live', reason: null, argv: ['/bin/zsh', '-l'], status: null })
-  set('bashlane', { state: 'live', reason: null, argv: ['bash', '-lc', 'make check'], status: null })
+  set('bashlane', { state: 'live', reason: null, argv: ['bash', '-lc', 'make check', 'Assignment widgets/bashlane/d1: run'], status: null })
   set('resumed', { state: 'live', reason: 'stopped_by_restart', status: { state: 'working' } })
   set('exited', { state: 'finished', reason: 'exited', exit_code: 3, signal: null, status: null })
   set('killed', { state: 'finished', reason: 'killed', exit_code: null, signal: 1, status: null })
@@ -384,7 +384,7 @@ test('after a core restart or reboot, lanes the core lost are told apart from la
     killed: 'inspect-exit', signaled: 'relaunch-lost', bashlane: 'keep-waiting' })
   assert.deepEqual([row.exited.reason, row.exited.exitCode, row.killed.signal, row.back.keep, row.gone.keep], ['exited', 3, 1, true, false])
   const w = f.ok('wait', ...slug)
-  assert.equal(w.event, 'idle')
+  assert.equal(w.event, 'working')
   assert.deepEqual(w.lost.map(x => [x.lane, x.state, x.keep]).sort(), [['back', 'live', true], ['gone', 'finished', false], ['shell', 'live', true], ['signaled', 'finished', false]])
   assert.deepEqual(w.finished.map(x => [x.lane, x.reason, x.exitCode, x.next]).sort(), [
     ['exited', 'exited', 3, 'inspect-exit'], ['gone', 'stopped_by_restart', null, 'relaunch-lost'],
@@ -441,7 +441,7 @@ test('relaunch resumes a lost lane in place when kept, or as a new generation wi
   db.templates = [{ name: 'ulw-astra', command: 'codex --no-daemon -m gpt-6.2-astra -c model_reasoning_effort=high' }]
   const set = (name, fields) => Object.assign(db.terminals.find(x => x.address === term[name]), fields)
   for (const name of ['codex', 'tool']) set(name, { state: 'finished', reason: 'stopped_by_restart', exit_code: null, status: null })
-  set('claude', { state: 'finished', reason: null, exit_code: null, signal: 9, status: null })
+  set('claude', { state: 'finished', reason: 'exited', exit_code: null, signal: 9, status: null })
   set('kept', { state: 'live', reason: null, argv: ['/bin/zsh', '-l'], status: null })
   set('alive', { status: { state: 'working' } })
   fs.writeFileSync(f.db, JSON.stringify(db))
@@ -518,13 +518,67 @@ test('resume gathers ledger, every lane\'s next step (gone terminals included), 
   const r = f.ok('resume', ...slug)
   assert.deepEqual(Object.fromEntries(r.lanes.map(l => [l.lane, [l.state, l.next]])), {
     lost: ['finished', 'relaunch-lost'], busy: ['live', 'keep-waiting'], gonedone: ['gone', 'verify-result'], gonebare: ['gone', 'relaunch-lost'] })
-  assert.deepEqual(r.lost.sort(), ['gonebare', 'lost'])
+  assert.deepEqual(r.lost.map(x => x.lane).sort(), ['gonebare', 'lost'])
   assert.deepEqual(r.nextActions.sort(), ['gonebare: relaunch-lost', 'gonedone: verify-result', 'lost: relaunch-lost'])
   assert.ok(r.ledgerTail.includes('widgets ship'))
   assert.equal(r.ledgerPath, path.join(fs.realpathSync(f.repo), '.herdr-orch', 'widgets.md'))
   assert.deepEqual([r.git.branch, r.git.head, r.git.dirty], ['main', f.git(f.repo, 'rev-parse', '--short', 'HEAD'), true])
   assert.deepEqual(r.worktrees, [])
   assert.equal(r.lanes.find(l => l.lane === 'gonedone').result.summary, 'merged')
+})
+
+test('result trailers keep adjacent verdicts separate and reject echoed alternatives', t => {
+  const f = fixture(t)
+  const a = f.ok(...assign, '--cmd', '["codex","--no-daemon"]', '--task', 'run')
+  for (const [body, expected] of [
+    ['ULW-RESULT: BLOCKED\nULW-RESULT: DONE fixed\n', { verdict: 'DONE', summary: 'fixed' }],
+    ['ULW-RESULT: DONE|BLOCKED|FAILED <one-line summary>\n', null],
+    ['ULW-RESULT:\tDONE\tpassed\n', { verdict: 'DONE', summary: 'passed' }],
+    ['ULW-RESULT:\nDONE fixed\n', null],
+    ['ULW-RESULT: DONE\n', { verdict: 'DONE', summary: null }],
+  ]) {
+    fs.writeFileSync(a.reportPath, body)
+    assert.deepEqual(f.ok('status', ...slug).terminals.find(x => x.active).result, expected, body)
+  }
+})
+
+test('silent threshold rejects empty noninteger and unsafe environment values', t => {
+  const f = fixture(t)
+  for (const value of ['', 'abc', '0', '-1', '1.5', '9007199254740992']) {
+    const r = f.invoke(['status', ...slug], { HERDR_ORCH_SILENT_SECONDS: value })
+    assert.equal(r.error?.code, 'USAGE', JSON.stringify(r))
+  }
+})
+
+test('classification preserves results across pruning and never masks abnormal exit codes', t => {
+  const f = fixture(t)
+  const receipts = {}
+  for (const name of ['restart', 'crash', 'unknown', 'pending', 'remote']) {
+    receipts[name] = f.ok('dispatch', ...slug, '--lane', name, '--role', 'implement', '--family', 'x',
+      '--cmd', '["codex","--no-daemon"]', '--task', 'run', ...(name === 'remote' ? ['--on', 'offline'] : []))
+  }
+  for (const name of ['restart', 'crash']) fs.writeFileSync(receipts[name].reportPath, 'ULW-RESULT: DONE checked\n')
+  const db = f.state()
+  const set = (name, patch) => Object.assign(db.terminals.find(x => x.address === receipts[name].terminal), patch)
+  set('restart', { state: 'finished', reason: 'stopped_by_restart', exit_code: null, status: null })
+  set('crash', { state: 'finished', reason: 'exited', exit_code: 3, status: null })
+  set('unknown', { state: 'finished', reason: 'holder_lost', exit_code: null, status: null })
+  set('pending', { state: 'finished', reason: 'spawn_pending', exit_code: null, status: null })
+  db.terminals = db.terminals.filter(x => x.address !== receipts.remote.terminal)
+  fs.writeFileSync(f.db, JSON.stringify(db))
+  let st = f.ok('status', ...slug)
+  const next = Object.fromEntries(st.terminals.filter(x => x.active).map(x => [x.lane, x.next]))
+  assert.deepEqual(next, { restart: 'verify-result', crash: 'inspect-exit', unknown: 'inspect-exit', pending: 'inspect-exit', remote: 'inspect-unavailable' })
+  f.error('NOT_LOST', 'relaunch', ...slug, '--lane', 'restart')
+  f.error('NOT_LOST', 'relaunch', ...slug, '--lane', 'remote')
+  const pruned = f.state()
+  pruned.terminals = pruned.terminals.filter(x => x.address !== receipts.restart.terminal && x.address !== receipts.unknown.terminal)
+  fs.writeFileSync(f.db, JSON.stringify(pruned))
+  st = f.ok('status', ...slug)
+  assert.equal(st.terminals.find(x => x.lane === 'restart').next, 'verify-result')
+  f.error('NOT_LOST', 'relaunch', ...slug, '--lane', 'restart')
+  assert.deepEqual(f.ok('wait', ...slug).lost, f.ok('resume', ...slug).lost)
+  assert.deepEqual(f.ok('wait', ...slug).lost.map(x => x.lane), ['unknown'])
 })
 
 test('inspect and steer preserve screen evidence, refuse blocked terminals, and order intentional overrides', t => {

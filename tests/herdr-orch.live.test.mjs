@@ -25,6 +25,7 @@ function setup() {
     XDG_RUNTIME_DIR: runtime }
   delete env.HC_TERMINAL_ID
   delete env.HC_SOCKET
+  delete env.HC_TERMINAL_SOCKET
   for (const dir of ['cfg', 'data', 'state', 'cache', 'repo', 'out', 'bin']) fs.mkdirSync(path.join(root, dir), { recursive: true })
   return { root, runtime, env }
 }
@@ -151,7 +152,7 @@ test('live: lanes block, answer, error, exit, go silent, survive a reboot and co
   const r = await orch(['resume', '--slug', 'live'])
   const next = Object.fromEntries(r.lanes.map(l => [l.lane, l.next]))
   assert.deepEqual([next.keepc, next.plainc, next.quit], ['relaunch-lost', 'relaunch-lost', 'inspect-exit'])
-  assert.ok(r.lost.includes('keepc') && r.lost.includes('plainc'))
+  assert.ok(r.lost.some(x => x.lane === 'keepc') && r.lost.some(x => x.lane === 'plainc'))
   const kept = r.lanes.find(l => l.lane === 'keepc')
   assert.deepEqual([kept.terminal, kept.keep], [term.keepc, true])
 
